@@ -1,0 +1,42 @@
+name: iOS · Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios.yml'
+      - 'NikoSync.xcodeproj/**'
+      - 'NikoSync/**'
+      - 'NikoSyncTests/**'
+      - 'scripts/ios.sh'
+      - 'scripts/verify_ipa.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve and verify OpenCine
+        run: bash scripts/ios.sh resolve
+      - name: Build for iPhone and verify unsigned IPA
+        run: bash scripts/ios.sh package
+      - name: Upload NikoSync-unsigned.ipa
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/NikoSync-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Run hosted tests on iPhone Simulator
+        run: bash scripts/ios.sh test

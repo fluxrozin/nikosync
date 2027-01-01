@@ -1,0 +1,13 @@
+{
+  "pins" : [
+    {
+      "identity" : "opencine",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/erik-sutton95/OpenCine.git",
+      "state" : {
+        "revision" : "0a4d93f49f60c0473d78551e57caebb2ed84eab3"
+      }
+    }
+  ],
+  "version" : 2
+}
