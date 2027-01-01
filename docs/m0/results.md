@@ -2,14 +2,14 @@
 
 [文書一覧](../README.md) · [試験手順・合格条件・性能目標](test-plan.md) · [互換性表](compatibility.md)
 
-**M0-1 で実機向け未署名 IPA を生成。** iPhone への署名・導入と ZR での撮影は未確認。上流の CI やソースの読解結果はこの表に加算しない。
+**M0-2 の実機向け未署名 IPA を生成。** iPhone への署名・導入と ZR での Wi-Fi 接続は未確認。実機の判定に模擬応答による試験や上流の CI の結果は含めない。
 
 ## 実施状況
 
 | ID | 試験 | 機能 | 性能 | 最初に残す証跡 |
 |---|---|---|---|---|
 | M0-1 | 依存・ビルド | PASS（未署名 IPA まで） | — | [Actions #1](https://github.com/fluxrozin/nikosync/actions/runs/53071674981) と下記の工程別記録 |
-| M0-2 | Wi-Fi 接続 | NOT_RUN | NOT_RUN | 初回承認、再接続10回の成否と所要時間、誤接続 |
+| M0-2 | Wi-Fi 接続（実機） | NOT_RUN | NOT_RUN | [実機試験手順](wifi.md)に沿って初回承認、再接続10回の成否と所要時間、誤接続を記録 |
 | M0-3 | LV | NOT_RUN | NOT_RUN | 15分の受信・描画、寸法、停止・復帰、遅延の測定起点 |
 | M0-4 | 操作の共存 | NOT_RUN | NOT_RUN | 本体操作・アプリ操作の可否、設定差分、応答時間 |
 | M0-5 | 通知と差分 | NOT_RUN | NOT_RUN | イベント検出、見逃し、差分回収、残った欠落・重複、検出時間 |
@@ -28,6 +28,23 @@
 | FAIL | 実施して基準未達 |
 | PARTIAL | 条件付きで成立。成立範囲と制約を併記 |
 | PASS | 記録した条件で該当基準を満たした |
+
+## M0-2 実行記録
+
+2027-01-01 02:07 UTC に [コミット 83f517a](https://github.com/fluxrozin/nikosync/commit/83f517ab6edf2c2c95e08de5f4bd1e581c525b91) から [Actions #2](https://github.com/fluxrozin/nikosync/actions/runs/53073660682/job/164346769223) を実行。NikoSync 0.2.0（ビルド 2）、Bundle ID は `com.fluxrozin.nikosync`。
+
+実行環境は macos-26（イメージ 20261215.0569.1）、macOS 26.7.3、Xcode 26.6（17F113）、Swift 6.3.3、iPhoneOS SDK 26.5。[ビルド手順](../development.md)の `bash scripts/ios.sh` を `resolve`、`package`、`test` の順で実行し、すべて成功。
+
+| 工程 | 判定 | 確認内容 |
+|---|---|---|
+| 実機向けビルド | PASS | OpenCine の固定版、ライセンス文書、依存ロックが一致。iPhoneOS、arm64、最低 iOS 17.0 |
+| IPA の取得と再検査 | PASS | 3,869,042 バイト。署名用のロードコマンド・プロファイルなし。ローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を確認。その他の用途説明なし |
+| Simulator 起動・XCTest | PASS | iPhone 17 Pro、iOS 26.5。接続5件と既存4件の合計9件に成功。失敗0件 |
+| [模擬 PTP 応答](../../NikoSyncTests/ConnectionTests.swift) | PASS | 初回承認と照合後、同じ GUID で再承認なしの再接続10/10。連打、同じ IP の別ボディ、拒否・取消・時間切れ、通信断と背面移行からの復帰、手動切断、記録の匿名化を確認。無線通信は使用していない |
+| [WSL 集計例](wifi.md) | PASS | 合成データで成功8件・時間切れ1件・取消1件の集計と、記録なし・全件失敗時の出力を確認 |
+| 実機 | NOT_RUN | Windows での署名と導入、ローカルネットワークの許可、Bonjour 検出、ZR の番号照合、AP 復帰、本体情報、再接続10回と時間の実測が必要 |
+
+[IPA 成果物](https://github.com/fluxrozin/nikosync/actions/runs/53073660682/artifacts/18374124344) の SHA-256 は `535b5137d27ac2a7e24862e451c903c765f5c441083b45585aec342a0dfa401f`。取得したファイルと GitHub の記録が一致。保持期限は 2027-01-15 02:12 UTC。
 
 ## M0-1 実行記録
 

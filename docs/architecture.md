@@ -2,7 +2,7 @@
 
 [文書一覧](README.md) · [写真管理とデータ保全](media.md) · [上流の参照先](references.md)
 
-M0-1 では [NikoSyncApp](../NikoSync/NikoSyncApp.swift) と [NikonAdapter](../NikoSync/NikonAdapter.swift) を実装した。実機セッション型の参照と転送カーソルによる模擬計算に限り、通信を開始しない。以下の制御・保存の構成と型名は以降の設計案。
+M0-2 では [NikoSyncApp](../NikoSync/NikoSyncApp.swift) の起動画面を [Wi-Fi 接続](../NikoSync/ConnectionView.swift)にした。利用者が検索または接続を選ぶと通信を開始する。M0-1 の [オフライン診断](../NikoSync/NikonAdapter.swift)も引き続き利用できる。撮影、レビュー、保存の構成と型名は以降の設計案。
 
 ## 環境と依存境界
 
@@ -73,6 +73,10 @@ flowchart TD
 ### Wi-Fi
 
 ZR の［PCと接続］からカメラ AP と［カメラコントロールモード］を試す。[ニコンの説明](https://onlinemanual.nikonimglib.com/zr/ja/09-09-06.html)は PC 向けで、NikoSync での動作は M0-2 で確認する。PTP/IP、TCP 15740、Bonjour `_ptp._tcp` を基準に上流の探索を優先する。再接続で GUID を維持し、IP 単独で相手を判定しない。承認時の AP 再起動後に再接続できることを確かめる。
+
+- [ConnectionModel](../NikoSync/ConnectionModel.swift) が接続処理を1つに制限する。承認直後は仮接続を閉じてから再接続し、同じ本体の情報を読み出した時点で登録確認済みにする。通信断や背面移行からの復帰時は自動再接続を1回試みる。手動切断時は停止する。
+- [WiFiCamera](../NikoSync/WiFiCamera.swift) は OpenCineNikon の探索と PTP/IP を使用する。制御モードに入る前に機種と個体番号を検査し、再接続時は保存した個体番号のハッシュと照合する。個体を識別できなければ中止する。イベント用ソケットは1か所で読み、撮影イベントのポーリングは開始しない。
+- 端末の UserDefaults に接続用 GUID、1台分の登録（ローカル IPv4、接続方式、個体番号のハッシュ、確認状態）、最大100件の試行記録を保存する。確認番号は保存しない。「登録を忘れる」で GUID を残して登録と記録を消す。利用者が共有できる項目は[試験手順](m0/wifi.md)を参照。
 
 ### USB-C
 

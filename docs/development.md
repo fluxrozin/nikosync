@@ -35,7 +35,7 @@ M0 着手時は短い実行計画を示し、固定版の依存、実装、ラ�
 - CIには実在する共有scheme、利用可能な Simulator、Xcode版、依存解決、テスト、汎用端末ビルド、結果の保存を設定する。READMEに実際に使ったコマンドと未実行コマンドを区別して記載。不要な有料ランナーや大量ジョブを自動起動しない。
 - Apple Account の認証情報、署名鍵、プロビジョニングプロファイルはリポジトリ、CI、成果物に入れない。Apple へのアップロード工程は設けない。
 
-## M0-1 のビルドとテスト
+## ビルドとテスト
 
 [iOS ワークフロー](../.github/workflows/ios.yml) は `main` へのアプリ、テスト、Xcode プロジェクト、ビルドスクリプト、ワークフローの変更で起動する。ドキュメントだけの変更では起動しない。手動で再実行するには [Actions](https://github.com/fluxrozin/nikosync/actions/workflows/ios.yml) で **Run workflow** を選ぶ。
 
@@ -46,13 +46,15 @@ macOS ランナーがリポジトリのルートで実行する手順は次の�
 | `bash scripts/ios.sh resolve` | Xcode・Swift・SDK の版を出力し、OpenCine のチェックアウトを依存ロック、表示用 SHA、同梱する LICENSE・NOTICE と照合 |
 | `bash scripts/ios.sh package` | 共有スキーム NikoSync の Release を実機用にビルドし、署名の有無、プラットフォーム、リンク先、IPA の内容を確認 |
 | Actions の成果物を保存 | `build/NikoSync-unsigned.ipa` をそのまま14日間保存。ビルド番号は Actions の実行番号。SHA-256 はビルドログに出力 |
-| `bash scripts/ios.sh test` | 利用可能な iPhone Simulator で Debug のアプリを起動し、[ホストアプリ付きの XCTest](../NikoSyncTests/NikoSyncTests.swift) を実行 |
+| `bash scripts/ios.sh test` | 利用可能な iPhone Simulator で Debug のアプリを起動し、[オフライン診断](../NikoSyncTests/NikoSyncTests.swift)と[接続状態・模擬 PTP 応答](../NikoSyncTests/ConnectionTests.swift)を XCTest で確認 |
 
 IPA のアップロード後にテストを行う。実行結果ではテスト工程の成否も確認する。取得した IPA は WSL2 でも `python3 scripts/verify_ipa.py <IPAのパス>` で対象機器・識別子・同梱ファイルを再検査できる。署名そのものはランナーの `codesign` で確認する。
 
-M0-1 はローカルネットワーク、カメラ、写真ライブラリにアクセスしない。起動時に許可を求められた場合はビルド番号と対象の権限を記録する。アプリ内の「OpenCine とライセンス」から、採用したモジュールと [LICENSE](../NikoSync/ThirdPartyNotices/OpenCine/LICENSE)・[NOTICE](../NikoSync/ThirdPartyNotices/OpenCine/NOTICE) をオフラインで確認できる。
+M0-2 は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
 
-## 未署名 IPA からの実機導入（M0-1 で検証）
+「オフライン診断とビルド情報」→「OpenCine とライセンス」から、採用モジュールと [LICENSE](../NikoSync/ThirdPartyNotices/OpenCine/LICENSE)・[NOTICE](../NikoSync/ThirdPartyNotices/OpenCine/NOTICE) を確認できる。
+
+## 未署名 IPA からの実機導入（未検証）
 
 [通常の iOS は実行コードに署名を要求する](https://support.apple.com/guide/security/app-code-signing-process-sec7c917bf14/web)。未署名の状態で Windows に渡し、iPhone への導入時に署名する。導入ツールの選定と NikoSync での動作確認は未完了。
 
