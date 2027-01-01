@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ConnectionView: View {
     @StateObject private var model = ConnectionModel()
@@ -49,7 +50,11 @@ struct ConnectionView: View {
         case .idle:
             Label(model.profile == nil ? "未登録" : "未接続", systemImage: "camera")
                 .font(.title2.bold())
-        case .searching: ProgressView("Bonjour で検索中…")
+        case .searching:
+            ProgressView("カメラを検索中…")
+            if model.route == .camera {
+                Text("Bonjour で見つからない場合は、接続中の Wi-Fi 内で PTP/IP を確認します。約20秒かかることがあります。")
+            }
         case .connecting: ProgressView("ZR に接続中…")
         case .reading: ProgressView("電池・カード情報を取得中…")
         case .closing: ProgressView("接続を終了中…")
@@ -84,7 +89,7 @@ struct ConnectionView: View {
                 ForEach(WiFiRoute.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             if model.route == .camera {
-                Text("ZR の［PCと接続］で［カメラコントロールモード］を選び、カメラのアクセスポイントを使用します。iPhone の「設定」で ZR の Wi-Fi に参加してください。")
+                Text("ZR の［PCと接続］で［カメラコントロールモード］を選び、iPhone を ZR の Wi-Fi に接続します。初回は Wireless Transmitter Utility の案内を表示したまま検索してください。")
             } else {
                 Text("ZR の［PCと接続］でカメラコントロールを選び、ルーターまたはこの iPhone の共有ネットワークに参加させてください。")
             }
@@ -98,12 +103,13 @@ struct ConnectionView: View {
             Button { enteringIP = false; model.discover() } label: {
                 Label("近くのカメラを検索", systemImage: "magnifyingglass")
             }
-            if let rows = model.candidates {
-                if rows.isEmpty {
-                    Text("検出できません。Wi-Fi とローカルネットワークの許可を確認するか、IP を入力してください。")
-                        .foregroundStyle(.secondary)
+            if let search = model.search {
+                Text(search.status.message)
+                    .font(.callout)
+                if search.rows.isEmpty, let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Link("NikoSync の設定を開く", destination: settings)
                 }
-                ForEach(rows) { row in
+                ForEach(search.rows) { row in
                     Button { model.host = row.host; enteringIP = false } label: {
                         LabeledContent(row.name, value: row.host)
                     }
@@ -114,8 +120,8 @@ struct ConnectionView: View {
                 .autocorrectionDisabled().privacySensitive()
             if let profile = model.profile {
                 Button("保存先を使用（\(profile.route.rawValue)）") {
-                    model.host = profile.host
                     model.route = profile.route
+                    model.host = profile.host
                 }
             }
             Button {
@@ -133,7 +139,11 @@ struct ConnectionView: View {
         } header: {
             Text(model.profile?.verified == true ? "登録済みの ZR" : "接続先")
         } footer: {
-            Text("検出結果を選ぶか、カメラのローカル IPv4 を入力します。カメラ AP では iPhone の Wi-Fi 詳細にある「ルーター」欄も確認してください。")
+            if model.route == .camera {
+                Text("ZR の Wi-Fi に直接参加しているときに検索してください。Bonjour と PTP/IP を確認します。手入力する場合は Wi-Fi 詳細の「ルーター」欄を確認してください。")
+            } else {
+                Text("Bonjour の検出結果を選ぶか、カメラ自身のローカル IPv4 を入力してください。")
+            }
         }
     }
 
@@ -189,6 +199,20 @@ private struct HistoryView: View {
         .navigationTitle("接続試験")
         .confirmationDialog("この端末の接続履歴を消去しますか？", isPresented: $clear) {
             Button("消去", role: .destructive) { model.clearAttempts() }
+        }
+    }
+}
+
+private extension CameraSearch.Status {
+    var message: String {
+        switch self {
+        case .bonjour: return "Bonjour で見つかりました。接続先を選んでください。"
+        case .responder: return "PTP/IP の応答がありました。候補を選んで接続すると、機種を確認します。"
+        case .noWiFi: return "検索に使える Wi-Fi の IPv4 がありません。ZR の Wi-Fi に参加してから再検索してください。"
+        case .denied: return "通信が許可されていません。設定でローカルネットワークを許可して再検索してください。"
+        case .interrupted: return "検索中に接続が変わりました。Wi-Fi を確認して再検索してください。"
+        case .unanswered: return "Bonjour と PTP/IP の応答がありません。ローカルネットワークの許可と ZR の［PCと接続］を確認して再検索してください。"
+        case .noBonjour: return "Bonjour で見つかりません。ローカルネットワークの許可を確認するか、カメラの IPv4 を入力してください。"
         }
     }
 }

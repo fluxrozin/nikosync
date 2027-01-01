@@ -49,9 +49,13 @@ final class ConnectionModel: ObservableObject {
     }
 
     @Published var host: String
-    @Published var route: WiFiRoute
+    @Published var route: WiFiRoute {
+        didSet {
+            if oldValue != route { search = nil; host = "" }
+        }
+    }
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var candidates: [CameraCandidate]?
+    @Published private(set) var search: CameraSearch?
     @Published private(set) var profile: CameraProfile?
     @Published private(set) var attempts: [ConnectionAttempt]
     private let camera: WiFiCamera
@@ -88,11 +92,11 @@ final class ConnectionModel: ObservableObject {
 
     func discover() {
         guard phase.canStart, !background else { return }
-        candidates = nil
+        search = nil
         phase = .searching
         operation = Task {
-            let rows = await WiFiCamera.discover()
-            if !Task.isCancelled { candidates = rows }
+            let result = await WiFiCamera.discover(route: route)
+            if !Task.isCancelled { search = result }
             finish(.idle)
         }
     }
@@ -107,7 +111,7 @@ final class ConnectionModel: ObservableObject {
 
     private func start(_ address: String, route: WiFiRoute, kind: ConnectionAttempt.Kind) {
         phase = .connecting
-        candidates = nil
+        search = nil
         operation = Task {
             await run(address, route: route, kind: kind)
         }
@@ -224,6 +228,7 @@ final class ConnectionModel: ObservableObject {
     func setBackground(_ value: Bool) {
         background = value
         if value {
+            search = nil
             if case .ready = phase { resumeOnActive = true }
             if phase == .restarting { resumeOnActive = true }
             stop(.cancelled)
@@ -257,7 +262,7 @@ final class ConnectionModel: ObservableObject {
         defaults.removeObject(forKey: "zrProfile")
         profile = nil
         host = ""
-        candidates = nil
+        search = nil
         phase = .idle
         clearAttempts()
     }

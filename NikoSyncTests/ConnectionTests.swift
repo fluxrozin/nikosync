@@ -67,6 +67,80 @@ private struct ScriptTransport: CameraTransport {
 
 @MainActor
 final class ConnectionTests: XCTestCase {
+    func testPairingWizardWithoutBonjourFindsAPWithoutStartingPairing() async {
+        let link = CameraAP(address: "192.168.7.9", mask: "255.255.255.0", gateway: "192.168.7.1")
+        let result = await CameraSearch.resolve([], route: .camera, wifi: { link }) { hosts in
+            XCTAssertEqual(hosts, ["192.168.7.1"])
+            return ["192.168.7.1": .open]
+        }
+        XCTAssertEqual(result.rows.map(\.host), ["192.168.7.1"])
+        XCTAssertEqual(result.status, .responder)
+    }
+
+    func testNoRouterFieldFindsAPWithinActualWiFiPrefix() async {
+        let link = CameraAP(address: "192.168.7.132", mask: "255.255.255.192", gateway: nil)
+        let result = await CameraSearch.resolve([], route: .camera, wifi: { link }) { hosts in
+            for host in hosts {
+                let last = Int(host.split(separator: ".").last!)!
+                XCTAssertTrue((129...190).contains(last))
+                XCTAssertNotEqual(last, 132)
+            }
+            return hosts.contains("192.168.7.181") ? ["192.168.7.181": .open] : [:]
+        }
+        XCTAssertEqual(result.rows.map(\.host), ["192.168.7.181"])
+    }
+
+    func testSilentAPDoesNotWidenSearchOrOfferUnverifiedAddresses() async {
+        let link = CameraAP(address: "10.3.1.7", mask: "255.255.0.0", gateway: "10.3.0.1")
+        let held = DiscoveredCamera(ip: "10.3.1.4", source: .heldByAnotherDevice)
+        var checked = Set<String>()
+        let result = await CameraSearch.resolve([held], route: .camera, wifi: { link }) { hosts in
+            XCTAssertLessThanOrEqual(hosts.count, 32)
+            checked.formUnion(hosts)
+            return Dictionary(uniqueKeysWithValues: hosts.map { ($0, .timeout) })
+        }
+        XCTAssertEqual(checked.count, 252)
+        XCTAssertTrue(checked.allSatisfy { $0.hasPrefix("10.3.1.") })
+        XCTAssertTrue(checked.isDisjoint(with: ["10.3.1.4", "10.3.1.7", "10.3.1.0", "10.3.1.255"]))
+        XCTAssertEqual(result.status, .unanswered)
+        XCTAssertTrue(result.rows.isEmpty)
+    }
+
+    func testBonjourAndOtherRoutesDoNotTriggerAPFallback() async {
+        let body = DiscoveredCamera(ip: "192.168.7.6", name: "ZR", source: .bonjour)
+        let result = await CameraSearch.resolve([body, body], route: .camera, wifi: { nil }) { _ in
+            XCTFail("Bonjour already resolved"); return [:]
+        }
+        XCTAssertEqual(result.rows, [CameraCandidate(host: "192.168.7.6", name: "ZR")])
+        for route in [WiFiRoute.router, .hotspot] {
+            let empty = await CameraSearch.resolve([], route: route, wifi: {
+                XCTFail("Not a camera AP"); return nil
+            }) { _ in XCTFail("Not a camera AP"); return [:] }
+            XCTAssertEqual(empty.status, .noBonjour)
+            XCTAssertTrue(empty.rows.isEmpty)
+        }
+    }
+
+    func testMissingWiFiDeniedAndChangedLinkNeverProduceCandidates() async {
+        let link = CameraAP(address: "10.3.1.5", mask: "255.255.255.0", gateway: "10.3.1.4")
+        let missing = await CameraSearch.resolve([], route: .camera, wifi: { nil }) { _ in
+            XCTFail("Missing Wi-Fi"); return [:]
+        }
+        XCTAssertEqual(missing.status, .noWiFi)
+        let denied = await CameraSearch.resolve([], route: .camera, wifi: { link }) { _ in
+            ["10.3.1.4": .denied]
+        }
+        XCTAssertEqual(denied.status, .denied)
+        XCTAssertTrue(denied.rows.isEmpty)
+        var current: CameraAP? = link
+        let changed = await CameraSearch.resolve([], route: .camera, wifi: { current }) { _ in
+            current = nil
+            return ["10.3.1.4": .open]
+        }
+        XCTAssertEqual(changed.status, .interrupted)
+        XCTAssertTrue(changed.rows.isEmpty)
+    }
+
     private func makeModel(_ script: CameraScript, timeout: Duration = .seconds(5)) -> ConnectionModel {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let model = ConnectionModel(defaults: defaults,

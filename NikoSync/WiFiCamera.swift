@@ -1,5 +1,7 @@
 import CryptoKit
+import Darwin
 import Foundation
+import Network
 import OpenCineNikon
 
 struct CameraCandidate: Identifiable, Equatable {
@@ -7,7 +9,7 @@ struct CameraCandidate: Identifiable, Equatable {
     let name: String
     var id: String { host }
 
-    // PTP/IP is restricted to the selected local IPv4 endpoint. No subnet sweep.
+    // Only local, unambiguous numeric IPv4 endpoints are eligible.
     static func localAddress(_ input: String) -> String? {
         let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let octets = address.split(separator: ".", omittingEmptySubsequences: false)
@@ -17,6 +19,106 @@ struct CameraCandidate: Identifiable, Equatable {
                 || (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 169 && bytes[1] == 254)
         else { return nil }
         return address
+    }
+}
+
+struct CameraAP: Equatable {
+    let address: String
+    let mask: String
+    let gateway: String?
+
+    // Stay inside the actual prefix, capped at the phone's own /24. A camera
+    // network may omit its default route because it provides no Internet.
+    var hosts: [String] {
+        guard CameraDiscovery.isPrivateIPv4(address),
+              let prefix = SubnetScanPlan.prefixLength(netmask: mask), (1...30).contains(prefix),
+              let last = address.split(separator: ".").last.flatMap({ Int($0) }),
+              let base = CameraDiscovery.subnetBase(for: address) else { return [] }
+        let size = 1 << (32 - max(prefix, 24))
+        let network = last / size * size
+        return ((network + 1)..<(network + size - 1)).compactMap {
+            $0 == last ? nil : "\(base).\($0)"
+        }
+    }
+}
+
+struct CameraSearch {
+    enum Status { case bonjour, responder, noBonjour, noWiFi, denied, unanswered, interrupted }
+    let status: Status
+    var rows: [CameraCandidate] = []
+
+    static func resolve(_ cameras: [DiscoveredCamera], route: WiFiRoute, wifi: () -> CameraAP?,
+                        check: ([String]) async -> [String: HostProbeVerdict]) async -> Self {
+        let held = Set(cameras.filter(\.isHeldByAnotherDevice).map(\.ip))
+        var seen = held
+        let rows = cameras.compactMap { camera -> CameraCandidate? in
+            guard let host = CameraCandidate.localAddress(camera.ip),
+                  seen.insert(host).inserted else { return nil }
+            return CameraCandidate(host: host, name: camera.name ?? "PTP/IP")
+        }
+        guard rows.isEmpty else { return Self(status: .bonjour, rows: rows) }
+        guard route == .camera else { return Self(status: .noBonjour) }
+        guard let link = wifi(), !link.hosts.isEmpty else { return Self(status: .noWiFi) }
+
+        // Opening a PTP session just to learn the name can end the pairing
+        // wizard. Check only for a TCP listener, and stop on the first hit.
+        var pending = link.hosts.filter { !held.contains($0) }
+        let gateway = link.gateway.flatMap { pending.contains($0) ? $0 : nil }
+        if let gateway { pending.removeAll { $0 == gateway } }
+        var batch = gateway.map { [$0] } ?? []
+        while !batch.isEmpty || !pending.isEmpty {
+            if batch.isEmpty {
+                batch = Array(pending.prefix(32))
+                pending.removeFirst(batch.count)
+            }
+            guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
+            let replies = await check(batch)
+            guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
+            let hits = batch.filter { replies[$0] == .open }
+            if !hits.isEmpty {
+                return Self(status: .responder, rows: hits.map {
+                    CameraCandidate(host: $0, name: "PTP/IP 候補（機種未確認）")
+                })
+            }
+            if replies.values.contains(.denied) { return Self(status: .denied) }
+            batch = []
+        }
+        return Self(status: .unanswered)
+    }
+}
+
+private extension CameraAP {
+    static func current(_ path: NWPath) -> Self? {
+        let names = Set(path.availableInterfaces.filter { $0.type == .wifi }.map(\.name))
+        guard !names.isEmpty else { return nil }
+        let gateway = path.gateways.compactMap { endpoint -> String? in
+            guard case .hostPort(.ipv4(let ip), _) = endpoint else { return nil }
+            return ip.rawValue.map { String($0) }.joined(separator: ".")
+        }.first
+
+        // The SDK's private-address filter also rejects 255.x netmasks.
+        // Read the Wi-Fi address and mask together to honor small AP networks.
+        func ipv4(_ socket: UnsafeMutablePointer<sockaddr>?) -> String? {
+            guard let socket else { return nil }
+            var value = UnsafeRawPointer(socket).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &value, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+            return String(cString: buffer)
+        }
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(first) }
+        var cursor = list
+        while let item = cursor?.pointee {
+            cursor = item.ifa_next
+            guard names.contains(String(cString: item.ifa_name)),
+                  item.ifa_flags & UInt32(IFF_UP) != 0,
+                  item.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET),
+                  let address = ipv4(item.ifa_addr), CameraDiscovery.isPrivateIPv4(address),
+                  let mask = ipv4(item.ifa_netmask) else { continue }
+            return Self(address: address, mask: mask, gateway: gateway)
+        }
+        return nil
     }
 }
 
@@ -158,15 +260,16 @@ struct WiFiCamera {
         try await PTPIPTransport.connect(host: host, guid: guid, friendlyName: "NikoSync")
     }
 
-    static func discover() async -> [CameraCandidate] {
+    static func discover(route: WiFiRoute) async -> CameraSearch {
         let source = NikonAppleDiscoverySources()
-        defer { source.close() }
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        monitor.start(queue: DispatchQueue(label: "NikoSync.WiFi"))
+        defer { monitor.cancel(); source.close() }
         let cameras = await source.bonjour(timeout: .seconds(5))
-        var seen = Set<String>()
-        return cameras.compactMap { camera in
-            guard !camera.isHeldByAnotherDevice, let host = CameraCandidate.localAddress(camera.ip),
-                  seen.insert(host).inserted else { return nil }
-            return CameraCandidate(host: host, name: camera.name ?? "PTP/IP")
+        return await CameraSearch.resolve(cameras, route: route, wifi: {
+            CameraAP.current(monitor.currentPath)
+        }) { hosts in
+            await PTPIPTransport.scanPorts(hosts: hosts, width: 32, timeoutMilliseconds: 1_500)
         }
     }
 
