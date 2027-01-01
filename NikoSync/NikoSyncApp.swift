@@ -5,7 +5,7 @@ struct NikoSyncApp: App {
     var body: some Scene {
         WindowGroup {
             NavigationStack {
-                DiagnosticsView()
+                ConnectionView()
             }
             .preferredColorScheme(.dark)
             .tint(.mint)
@@ -13,7 +13,7 @@ struct NikoSyncApp: App {
     }
 }
 
-private struct DiagnosticsView: View {
+struct DiagnosticsView: View {
     @State private var overUSB = false
     private let info = Bundle.main.infoDictionary ?? [:]
 
@@ -23,7 +23,7 @@ private struct DiagnosticsView: View {
                 Label("オフライン診断", systemImage: "viewfinder")
                     .font(.title2.bold())
                     .foregroundStyle(.mint)
-                Text("M0-1 では、カメラに接続せずに通信ライブラリの動作を確認します。")
+                Text("この診断では、カメラと通信せずに読み出し計画を計算します。")
                     .foregroundStyle(.secondary)
             }
             Section("分割読み出しのシミュレーション") {
