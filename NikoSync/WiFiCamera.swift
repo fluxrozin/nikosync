@@ -205,6 +205,9 @@ actor IdentifiedTransport: CameraTransport {
     private var opened = false
     private(set) var stage = LinkStage.session
     private(set) var previewStarted = false
+    private var recordingEvent = false
+    private var recordingHeader = false
+    var recording: Bool { recordingEvent || recordingHeader }
     private var originals: [UInt32: Data] = [:]
     private(set) var applied: [UInt32: Data] = [:]
     private static let previewKeys: [PTPPropertyCode] = [.liveViewImageSize, .liveViewImageCompression]
@@ -239,7 +242,21 @@ actor IdentifiedTransport: CameraTransport {
     }
 
     nonisolated func close() { base.close() }
-    nonisolated func nextEvent() async throws -> PTPEvent { try await base.nextEvent() }
+    nonisolated func nextEvent() async throws -> PTPEvent {
+        let event = try await base.nextEvent()
+        await observe(event.eventCode)
+        return event
+    }
+
+    private func observe(_ code: PTPEventCode) {
+        switch code {
+        case .movieRecordStarted: recordingEvent = true
+        case .movieRecordComplete, .movieRecordInterrupted:
+            recordingEvent = false
+            recordingHeader = false
+        default: break
+        }
+    }
 
     static func bodyKey(model: String, manufacturer: String, serial: String) throws -> Data {
         let name = model.uppercased().filter { !$0.isWhitespace }
@@ -280,8 +297,16 @@ actor IdentifiedTransport: CameraTransport {
         // OpenCine requests the stream preset on each start. If a byte could
         // not be backed up, leave that setting untouched and use the body's preset.
         if op == .setDevicePropValue, let key = parameters.first,
-           Self.previewKeys.contains(where: { $0.rawValue == key }), originals[key] == nil {
-            throw NativeCameraSessionError.operationRejected(op, .devicePropNotSupported)
+           Self.previewKeys.contains(where: { $0.rawValue == key }) {
+            if recording { throw NativeCameraSessionError.cameraRecording }
+            guard originals[key] != nil else {
+                throw NativeCameraSessionError.operationRejected(op, .devicePropNotSupported)
+            }
+        }
+        // Guard the wire too: OpenCine may request EndLiveView on a failed
+        // first picture, and a final in-flight frame may report a new take.
+        if recording, op == .startLiveView || op == .endLiveView {
+            throw NativeCameraSessionError.cameraRecording
         }
         guard op != .endLiveView || previewStarted else { throw LinkFailure.busy }
         let reply = try await base.executeTransaction(
@@ -289,6 +314,10 @@ actor IdentifiedTransport: CameraTransport {
             dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
         let response = reply.operationResponse.responseCode
         if response == .ok {
+            if op == .getLiveViewImageEx,
+               let state = PTPLiveViewObject.recordingState(from: reply.data) {
+                recordingHeader = state
+            }
             if op == .startLiveView { previewStarted = true }
             if op == .endLiveView { previewStarted = false }
             if op == .setDevicePropValue, let key = parameters.first, originals[key] != nil {

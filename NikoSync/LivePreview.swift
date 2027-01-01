@@ -23,6 +23,8 @@ struct PreviewRun: Codable {
     var dimensionChanges = 0
     var rotation = 0
     var recordingSeen = false
+    var recordingAtStop = false
+    var repeated = 0
     var unreadable = 0
     var restarts = 0
     var peakThermal = 0
@@ -84,9 +86,14 @@ final class LivePreview: ObservableObject {
     @Published private(set) var history: [PreviewRun]
     @Published private(set) var attached = false
     @Published private(set) var busy = false
-    @Published var size = LiveViewStreamPreset.balanced
-    @Published var compression = LiveViewQualityBias.balanced
+    @Published var size: LiveViewStreamPreset {
+        didSet { defaults.set(size.rawValue, forKey: "previewSize") }
+    }
+    @Published var compression: LiveViewQualityBias {
+        didSet { defaults.set(compression.rawValue, forKey: "previewCompression") }
+    }
     private(set) var picture: PreviewPicture?
+    private var lastJPEG: Data?
     var redraw: (() -> Void)?
     var onLinkLost: (() -> Void)?
     var active: Bool { phase != .idle }
@@ -107,6 +114,8 @@ final class LivePreview: ObservableObject {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        size = LiveViewStreamPreset(rawValue: defaults.string(forKey: "previewSize") ?? "") ?? .balanced
+        compression = LiveViewQualityBias(rawValue: defaults.string(forKey: "previewCompression") ?? "") ?? .balanced
         history = defaults.data(forKey: "previewHistory").flatMap {
             try? JSONDecoder().decode([PreviewRun].self, from: $0)
         } ?? []
@@ -186,7 +195,15 @@ final class LivePreview: ObservableObject {
     private func consume(_ frame: PTPLiveViewFrame) async -> Bool {
         guard runtime != nil else { return false }
         let received = elapsed
-        let sequence = meter.receive()
+        let sequence = meter.receive(at: received)
+        if frame.isRecording == true { run?.recordingSeen = true }
+        // Count repeated wire deliveries, but a cached JPEG is not a new
+        // drawing. Let OpenCine's watchdog decide whether to restart.
+        let rotation = Int(frame.rotation.displayDegreesClockwise)
+        if run?.rotation == rotation, lastJPEG == frame.jpeg {
+            run?.repeated += 1
+            return true
+        }
         let decoded = await JPEGDecoder.decode(frame.jpeg)
         // No new runtime can start until retirement has drained this callback.
         guard runtime != nil else { return false }
@@ -207,8 +224,8 @@ final class LivePreview: ObservableObject {
         }
         run?.width = decoded.width
         run?.height = decoded.height
-        run?.rotation = Int(frame.rotation.displayDegreesClockwise)
-        if frame.isRecording == true { run?.recordingSeen = true }
+        run?.rotation = rotation
+        lastJPEG = frame.jpeg
         picture = PreviewPicture(image: UIImage(cgImage: decoded, scale: 1, orientation: orientation),
                                  sequence: sequence, receivedMS: received)
         if phase != .playing { phase = .playing }
@@ -248,6 +265,7 @@ final class LivePreview: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = savedIdleTimer
         UIDevice.current.isBatteryMonitoringEnabled = savedBatteryMonitoring
         picture = nil
+        lastJPEG = nil
         redraw?()
         busy = false
         finished.sample = meter.sample(at: elapsed)
@@ -261,7 +279,8 @@ final class LivePreview: ObservableObject {
             let applied = await transport.applied
             finished.acceptedSize = applied[PTPPropertyCode.liveViewImageSize.rawValue]?.first
             finished.acceptedCompression = applied[PTPPropertyCode.liveViewImageCompression.rawValue]?.first
-            if reason != .lost {
+            finished.recordingAtStop = await transport.recording
+            if reason != .lost && !finished.recordingAtStop {
                 if await transport.previewStarted { await session.stopLiveView() }
                 if !(await transport.previewStarted) {
                     finished.cleanupConfirmed = await transport.restorePreview(session)

@@ -1,3 +1,4 @@
+import OpenCineNikon
 import SwiftUI
 import UIKit
 
@@ -167,12 +168,21 @@ private struct PreviewSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(run.result.title).font(.headline)
-            if !run.cleanupConfirmed {
+            if run.recordingAtStop {
+                Text("ZR が録画中のため、本体のライブビュー終了と設定の復元を見送りました。録画終了後に本体を確認してください。")
+                    .foregroundStyle(.orange)
+            } else if !run.cleanupConfirmed {
                 Text("終了処理を確認できません。ZR のライブビューと設定を確認してください。")
                     .foregroundStyle(.orange)
             }
             Text("\(run.sample.duration) ・ \(run.width) × \(run.height) ・ \(run.route.rawValue)")
             Text(run.sample.rates)
+            if let rx = run.sample.receiveP05, let fps = run.sample.drawP05 {
+                Text("1秒ごとの下位5%点　受信 \(rx) ・ 描画 \(fps) fps")
+            }
+            if let p95 = run.sample.renderP95MS {
+                Text("受信から描画 p95　\(p95) ms")
+            }
             Text("受信 \(run.sample.received) 枚 ・ 描画 \(run.sample.drawn) 枚 ・ 読込失敗 \(run.unreadable) 枚")
             Text("最長描画間隔 \(run.sample.maxGapMS) ms ・ 復帰 \(run.sample.recoveries) 回")
             Text("受信から描画 最長 \(run.sample.maxRenderMS) ms")

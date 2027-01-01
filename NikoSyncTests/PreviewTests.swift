@@ -34,6 +34,25 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(meter.sample(at: 7_000).maxGapMS, 3_500)
     }
 
+    func testWindowRatesIncludeSilenceAndExcludePartialSecond() {
+        var meter = PreviewMeter()
+        for second in 0..<20 {
+            let start = second * 1000
+            meter.receive(at: start)
+            meter.receive(at: start + 10)
+            if second != 7 {
+                meter.draw(sequence: second * 2 + 2, receivedMS: start + 10, at: start + 30)
+            }
+        }
+        let first = meter.sample(at: 20_500)
+        XCTAssertEqual(first.receiveP05, 2)
+        XCTAssertEqual(first.drawP05, 0)
+        XCTAssertEqual(first.renderP95MS, 20)
+        let later = meter.sample(at: 25_000)
+        XCTAssertEqual(later.receiveP05, 0)
+        XCTAssertEqual(later.drawP05, 0)
+    }
+
     func testNoDrawBeforeFirstFrame() {
         var meter = PreviewMeter()
         meter.receive()

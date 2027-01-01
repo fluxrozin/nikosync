@@ -17,6 +17,7 @@ private actor CameraScript {
         frame[839] = 1
         frame.append(jpeg)
     }
+    func recordMovie() { frame[828] = 1 }
     func changePreviewSize() { settings[PTPPropertyCode.liveViewImageSize.rawValue] = Data([3]) }
     var observations: [HostProbeVerdict] = [.open, .noRoute, .open]
     var refuseOnce = false
@@ -444,6 +445,18 @@ final class ConnectionTests: XCTestCase {
         return (script, model)
     }
 
+    func testPreviewSettingsPersistWithoutStartingSession() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let first = LivePreview(defaults: defaults)
+        first.size = .quality
+        first.compression = .latency
+        let second = LivePreview(defaults: defaults)
+        XCTAssertEqual(second.size, .quality)
+        XCTAssertEqual(second.compression, .latency)
+        XCTAssertFalse(second.active)
+        XCTAssertFalse(second.attached)
+    }
+
     func testLiveViewBorrowsSessionAndRestoresOnlyUnchangedSettings() async throws {
         let (script, model) = try await previewFixture()
         let preview = model.preview
@@ -500,6 +513,26 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(model.preview.history.first?.unreadable, 1)
         XCTAssertEqual(model.preview.history.first?.result, .startFailed)
         XCTAssertTrue(model.profile?.verified == true)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testRepeatedJPEGAndRecordingDoNotTriggerAnotherDrawOrEndLiveView() async throws {
+        let (script, model) = try await previewFixture()
+        await script.recordMovie()
+        let preview = model.preview
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        let first = preview.picture?.image
+        try await waitFor(model) { (preview.current?.sample.received ?? 0) > 2 }
+        XCTAssertTrue(first === preview.picture?.image)
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        let ops = await script.operations
+        XCTAssertFalse(ops.contains(.endLiveView))
+        XCTAssertFalse(ops.contains(.endMovieRec))
+        XCTAssertEqual(preview.history.first?.recordingSeen, true)
+        XCTAssertEqual(preview.history.first?.cleanupConfirmed, false)
         model.disconnect()
         try await waitFor(model) { model.phase == .idle }
     }
