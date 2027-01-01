@@ -36,6 +36,17 @@ M0-2 の実機で探索と承認後の接続に失敗したため、固定版 Op
 
 接続時の相違点も残る。OpenZCine は [SDK の承認後の制御モード切替](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L1853-L1896)まで進め、[承認後に通信が切れた場合](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L5115-L5148)も復帰を待つ。NikoSync は承認成功を受けた時点で仮接続を閉じ、保存先への接続で同一ボディを確認してから制御モードに入る。[接続元の識別情報](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPHandshake.swift#L9-L29)は既存登録との整合のため、保存済み GUID と従来のアプリ名を維持した。これらの違いが実機に及ぼす影響は未確認。
 
+## M0-3 のライブビューで確認した処理
+
+| 処理 | 固定版で確認した箇所 | NikoSync での扱い |
+|---|---|---|
+| 開始 | OpenZCine の [startLiveView](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L8690-L8772) と SDK の [startPreview](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonMonitorRuntime.swift#L293-L408) | 接続済みのセッションを借りて `picture` を要求する。利用者が開始するまで待ち、時計同期、撮影制御、別のイベント読出しを加えない |
+| 表示設定 | [サイズと圧縮の選択肢](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/SetupStreamSettings.swift#L60-L133)、[書込みと代替値](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L592-L607)、[OpenZCine の再設定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9162-L9195) | SDK の列挙型から要求値を得る。変更は停止中に限定し、元の設定を保護する。実寸は JPEG を展開して測る |
+| 受信・描画 | [先読みと監視](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonLiveViewPump.swift#L99-L241)、[受信時の処理](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9569-L9628)、[縦横の解釈](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPLiveViewObject.swift#L52-L85) | 先読み、連続不良、同一 JPEG の監視は SDK を使用。アプリ側は ImageIO と UIKit で最新画像を表示し、受信と描画を個別に数える |
+| 終了 | [stopPreview と取得完了待ち](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonMonitorRuntime.swift#L429-L444)、[録画中の背面移行](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9482-L9501) | 取得ループの終了と本体の LV 終了を区別する。録画中の終了要求を通信層でも抑止する。切断時は再接続後に利用者が LV を再開する |
+
+OpenZCine の映像合成、他端末への配信、HDMI 入力は取り込まない。上流での動作例は NikoSync の実機試験とは別に扱う。[実機試験手順](m0/live-view.md)を参照。
+
 ## 表示と保存を分ける根拠
 
 1. **イベントの読み出し**　GetEventExは読み出し時にキューをクリアする。[実装](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L324-L339) はエラーや正常応答以外でも空配列を返す。端末側で「新着なし」と「読み出し失敗」を区別できない場合があり、イベントだけで全件転送の完了を判定できない。

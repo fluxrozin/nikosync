@@ -83,6 +83,13 @@ ZR の［PCと接続］からカメラ AP と［カメラコントロールモ�
 
 ImageCaptureCore とデータ通信用ケーブルで MTP/PTP を試す。[ZR の USB 設定](https://onlinemanual.nikonimglib.com/zr/ja/09-09-10.html)の［iPhone］は NX MobileAir 用で、内蔵通信や給電に制約がある。NikoSync の必須設定とはしない。USB ストリーミング（UVC/UAC）は別経路。制御モード切替が本体操作に及ぼす影響は M0-8 で確認する。
 
+## M0-3 のライブビュー
+
+- [LivePreview](../NikoSync/LivePreview.swift) は照合済みの `NativeCameraSession` を借り、`NikonMonitorRuntime(ownsLink: false)` で表示用ストリームを1本だけ動かす。明示的に開始するまで映像を要求しない。イベント用ソケットの読出しは引き続き ConnectionModel が所有する。新しい PTP セッションや GetEventEx ループは作らない。
+- [WiFiCamera](../NikoSync/WiFiCamera.swift) の通信処理で表示用サイズと圧縮の元の値を控える。読めた項目だけ SDK の書込みを許可し、成功応答を記録する。停止時は先読み完了後、アプリが開始した LV のみ終了する。現在値が書込み時と一致する場合のみ値を戻す。録画イベントまたはヘッダーが録画中を示す間は LV 開始・終了と表示設定の変更を抑止する。通信断、録画中、カメラ側の拒否では復元が完了しない場合がある。
+- SDK が次の1枚を先読み中に ImageIO で JPEG を展開する。メインスレッド外で1枚ずつ処理し、8 MiB、1辺4096画素、総画素数4,194,304を上限とする。[描画面](../NikoSync/PreviewView.swift)は最新の1枚だけを参照し、UIKit の描画が重なった場合も同一フレームを二重集計しない。直前と同じ JPEG・回転は再描画せず、SDK の監視を継続する。
+- [計測](../NikoSync/PreviewMeter.swift)は単調時計を使用。フレーム履歴を保持せず、1秒ごとの fps とアプリ内遅延の度数分布を集計する。実際の被写体から画面までの遅延は別に測る。[記録仕様と実機確認](m0/live-view.md)を参照。
+
 ## 共有セッションの制約
 
 - **イベントの読出しは1か所。** 上流のポーリングと競合させない。LV 停止中にも読めるか、LV 開始・停止時に読み手が二重にならないかを M0-5 で検証する。空応答だけでは同期完了にできない。[表示と保存を分ける根拠](references.md)を参照。

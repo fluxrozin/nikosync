@@ -50,7 +50,7 @@ macOS ランナーがリポジトリのルートで実行する手順は次の�
 
 IPA のアップロード後にテストを行う。実行結果ではテスト工程の成否も確認する。取得した IPA は WSL2 でも `python3 scripts/verify_ipa.py <IPAのパス>` で対象機器・識別子・同梱ファイルを再検査できる。署名そのものはランナーの `codesign` で確認する。
 
-M0-2 は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
+M0-2 と M0-3 は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
 
 「オフライン診断とビルド情報」→「OpenCine とライセンス」から、採用モジュールと [LICENSE](../NikoSync/ThirdPartyNotices/OpenCine/LICENSE)・[NOTICE](../NikoSync/ThirdPartyNotices/OpenCine/NOTICE) を確認できる。
 
