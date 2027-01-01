@@ -2,6 +2,25 @@ import XCTest
 @testable import NikoSync
 
 final class ControlPolicyTests: XCTestCase {
+    func testLandscapeTapRequiresCurrentLayoutAndMeasuresReturnedBoxInPoints() throws {
+        let grid = FocusGrid(width: 6000, height: 4000, rotation: 90)
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 400)
+        let image = PreviewLayout.rect(for: CGSize(width: 400, height: 600), in: bounds, fill: true)
+        let view = FocusViewport(grid: grid, bounds: bounds, image: image, fill: true)
+        let tap = CGPoint(x: 600, y: 300)
+        XCTAssertNil(view.point(tap, bounds: CGRect(x: 0, y: 0, width: 400, height: 800), fill: true))
+        XCTAssertNil(view.point(tap, bounds: bounds, fill: false))
+        let point = try XCTUnwrap(view.point(tap, bounds: bounds, fill: true))
+        XCTAssertEqual(point, .init(x: 3500, y: 1000))
+        let box = view.box(x: 3540, y: 1020, width: 100, height: 60)
+        XCTAssertEqual(box.width, 12, accuracy: 0.01)
+        XCTAssertEqual(box.height, 20, accuracy: 0.01)
+        let offset = view.offset(from: point, to: box, sampleMS: 220, count: 1)
+        XCTAssertTrue(offset.inside)
+        XCTAssertEqual(offset.dxPt, -4)
+        XCTAssertEqual(offset.dyPt, 8)
+    }
+
     func testCameraOverlayAndTapRoundTripThroughFillAndRotation() throws {
         let image = CGRect(x: -50, y: 12, width: 380, height: 220)
         for angle in [0, 90, -90, 180] {

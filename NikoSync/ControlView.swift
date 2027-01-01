@@ -74,12 +74,18 @@ struct ControlBar: View {
         .confirmationDialog(confirm?.rawValue ?? "操作の確認", isPresented: Binding(
             get: { confirm != nil }, set: { if !$0 { confirm = nil } }
         ), titleVisibility: .visible, presenting: confirm) { action in
-            Button(action.rawValue + "を実行") { controls.request(action) }
+            if action == .release && controls.canPreserveFocus {
+                Button("AFして撮影") { controls.request(.release) }
+                Button("現在のピントで撮影") { controls.request(.release, preserveFocus: true) }
+            } else {
+                Button(action.rawValue + "を実行") { controls.request(action) }
+            }
             Button("キャンセル", role: .cancel) {}
         } message: { action in
             switch action {
             case .release:
-                Text("カードに写真を記録します。空き容量、静止画・単写・1秒以内の設定を確認してください。撮影指令は1回です。")
+                Text("カードに1枚記録します。空き容量、静止画・単写・1秒以内の設定を確認してください。" +
+                     (controls.canPreserveFocus ? "「現在のピントで撮影」は再AFを省くため、先にピントを合わせてください。" : ""))
             case .movieStart:
                 Text("動画モードでカードに録画します。容量と温度を確認してください。切断時は ZR 本体で録画を停止してください。")
             case .movieStop:
@@ -110,9 +116,13 @@ private extension ControlRecord {
             if let afMode { parts.append(afMode) }
             if let ackMS { parts.append("位置受理 \(ackMS) ms") }
             if let afDriveMS { parts.append("駆動受理 \(afDriveMS) ms") }
+            if let afOffset {
+                parts.append("枠中心との差 \(afOffset.dxPt), \(afOffset.dyPt) pt")
+            }
             if let response { parts.append(String(format: "0x%04X", response)) }
             return parts.joined(separator: " ・ ")
         }
+        if let preserveFocus { parts.append(preserveFocus ? "再AFなし" : "通常") }
         if let selector { parts.append(selector == 0 ? "静止画" : selector == 1 ? "動画" : "モード不明") }
         if let drive { parts.append(drive == 1 ? "単写" : "ドライブ " + String(drive)) }
         if let shutter, shutter & 0xFFFF != 0 {

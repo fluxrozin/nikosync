@@ -43,6 +43,47 @@ struct FocusGrid: Equatable {
     }
 }
 
+// Freeze the presentation that was actually drawn. A rotation or a change
+// between fit and fill invalidates taps until the new picture is on screen.
+struct FocusViewport: Equatable {
+    let grid: FocusGrid
+    let bounds: CGRect
+    let image: CGRect
+    let fill: Bool
+
+    func point(_ tap: CGPoint, bounds current: CGRect, fill currentFill: Bool) -> FocusGrid.Point? {
+        guard bounds == current, fill == currentFill, bounds.contains(tap) else { return nil }
+        return grid.point(tap, in: image)
+    }
+
+    func box(x: Int, y: Int, width: Int, height: Int) -> CGRect {
+        let w = CGFloat(width) / 2, h = CGFloat(height) / 2
+        let a = grid.position(x: CGFloat(x) - w, y: CGFloat(y) - h, in: image)
+        let b = grid.position(x: CGFloat(x) + w, y: CGFloat(y) + h, in: image)
+        return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+    }
+
+    // Measure the returned primary box in the original display space.
+    // No image, absolute tap coordinates or subject coordinates are retained.
+    struct Offset: Codable {
+        let landscape: Bool
+        let fill: Bool
+        let rotation: Int
+        let dxPt: Int
+        let dyPt: Int
+        let inside: Bool
+        let sampleMS: Int
+        let boxCount: Int
+    }
+
+    func offset(from target: FocusGrid.Point, to box: CGRect, sampleMS: Int, count: Int) -> Offset {
+        let tap = grid.position(x: CGFloat(target.x), y: CGFloat(target.y), in: image)
+        return Offset(landscape: bounds.width > bounds.height, fill: fill, rotation: grid.rotation,
+                      dxPt: Int((box.midX - tap.x).rounded()), dyPt: Int((box.midY - tap.y).rounded()),
+                      inside: box.contains(tap), sampleMS: sampleMS, boxCount: count)
+    }
+}
+
 enum ControlPolicy {
     static func single(selector: UInt8?, drive: UInt16?, shutter: UInt32?) -> Bool {
         guard selector == 0, drive == 1, let shutter else { return false }

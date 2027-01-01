@@ -65,6 +65,8 @@ struct ControlRecord: Identifiable, Codable {
     var commandStartMS: Int?
     var afDriveMS: Int?
     var afMode: String?
+    var afOffset: FocusViewport.Offset?
+    var preserveFocus: Bool?
     var elapsedMS: Int?
     var selector: UInt8?
     var drive: UInt16?
@@ -101,14 +103,20 @@ final class CameraControls: ObservableObject {
     private var task: Task<Void, Never>?
     private var lastFrame: ContinuousClock.Instant?
     private var grid: FocusGrid?
+    private var pendingOffset: Request?
     private var accepting = true
     private var movieUpdate: Task<Void, Never>?
     private var markerID: UUID?
+
+    var canPreserveFocus: Bool {
+        session?.operationPolicy.supports(.initiateCaptureRecInMedia) == true
+    }
 
     struct Request {
         var row: ControlRecord
         let point: FocusGrid.Point?
         let grid: FocusGrid?
+        let viewport: FocusViewport?
         let began = ContinuousClock.now
     }
 
@@ -159,8 +167,30 @@ final class CameraControls: ObservableObject {
                       rotation: Int(frame.rotation.displayDegreesClockwise),
                       originX: frame.zoomWindow?.originX ?? 0, originY: frame.zoomWindow?.originY ?? 0)
         }
+        if let request = pendingOffset { measureOffset(request, frame) }
         if let state = frame.isRecording, state != recording || (state && !ownsMovie) { updateMovie() }
         return grid
+    }
+
+    // A frame prefetched before DeviceReady can still show the previous AF area.
+    // Sample a subsequent frame without delaying the next operation.
+    private func measureOffset(_ request: Request, _ frame: PTPLiveViewFrame) {
+        let elapsed = milliseconds(since: request.began)
+        let sinceCompletion = elapsed - (request.row.elapsedMS ?? 0)
+        guard let viewport = request.viewport, let point = request.point,
+              viewport.grid == grid, touchEnabled, sinceCompletion < 1000 else {
+            pendingOffset = nil
+            return
+        }
+        guard sinceCompletion >= 100, let focus = frame.focus, focus.focusDriving != true,
+              let primary = focus.boxes.first else { return }
+        pendingOffset = nil
+        guard let index = history.firstIndex(where: { $0.id == request.row.id }) else { return }
+        let box = viewport.box(x: primary.centerX, y: primary.centerY,
+                               width: primary.width, height: primary.height)
+        history[index].afOffset = viewport.offset(from: point, to: box, sampleMS: elapsed,
+                                                  count: focus.boxes.count)
+        persist()
     }
 
     func updateMovie() {
@@ -214,6 +244,7 @@ final class CameraControls: ObservableObject {
 
     func stopWork() {
         accepting = false
+        pendingOffset = nil
         touchEnabled = false
         if let settling {
             var row = settling.request.row
@@ -229,6 +260,7 @@ final class CameraControls: ObservableObject {
     func drain() async { await task?.value }
 
     func endPreview() {
+        pendingOffset = nil
         previewID = nil
         lastFrame = nil
         marker = nil
@@ -248,17 +280,22 @@ final class CameraControls: ObservableObject {
     }
 
     @discardableResult
-    func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil) -> Bool {
+    func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil,
+                 viewport: FocusViewport? = nil, preserveFocus: Bool = false) -> Bool {
         guard accepting, !working, session != nil, transport != nil,
               previewID == nil || lastFrame != nil,
               mode == .remote || action == .inspect else { return false }
+        guard !preserveFocus || (action == .release && canPreserveFocus) else { return false }
         if action == .focus {
             guard previewID != nil, touchEnabled, point != nil, displayed != nil,
-                  grid == displayed, recording != true else { return false }
+                  grid == displayed, viewport == nil || viewport?.grid == displayed,
+                  recording != true else { return false }
         }
+        pendingOffset = nil
         var row = record(.interrupted)
         row.action = action
-        let request = Request(row: row, point: point, grid: grid)
+        if action == .release { row.preserveFocus = preserveFocus }
+        let request = Request(row: row, point: point, grid: grid, viewport: viewport)
         working = true
         // Queue immediately behind any in-flight PTP/IP transaction, without
         // waiting for JPEG decode and another prefetch to finish first.
@@ -324,6 +361,12 @@ final class CameraControls: ObservableObject {
             row.elapsedMS = milliseconds(since: request.began)
             row.trace = await transport.trace
             save(row)
+            if accepting, request.viewport != nil, row.action == .focus,
+               row.outcome == .moved || row.outcome == .outOfFocus {
+                var completed = request
+                completed.row = row
+                pendingOffset = completed
+            }
             working = false
             updateMovie()
         }
@@ -397,7 +440,7 @@ final class CameraControls: ObservableObject {
             guard ControlPolicy.single(selector: row.selector, drive: row.drive, shutter: row.shutter)
             else { throw Outcome.blocked }
             row.commandStartMS = milliseconds(since: request.began)
-            try await session.initiateStillCapture()
+            try await session.initiateStillCapture(preserveFocus: row.preserveFocus == true)
             row.ackMS = milliseconds(since: request.began)
             if row.previewID == nil { try await waitForCompletion() }
         case .focus:
@@ -472,6 +515,7 @@ final class CameraControls: ObservableObject {
     }
 
     func clear() {
+        pendingOffset = nil
         history = []
         marker = nil
         historySaveFailed = false

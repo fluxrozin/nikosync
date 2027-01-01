@@ -35,6 +35,15 @@ private actor CameraScript {
         frame.replaceSubrange(16..<20, with: [0x17, 0x70, 0x0F, 0xA0])
     }
     var focusX: UInt32?
+    var captureSorts: [UInt32] = []
+    var mediaCapture = false
+    func advertiseMediaCapture() { mediaCapture = true }
+    func showSelectedSubject() {
+        // AF area at (3000, 2000), selected subject at (1500, 1000).
+        frame.replaceSubrange(43..<46, with: [1, 2, 1])
+        frame.replaceSubrange(48..<64, with: [0,100,0,80,0x0B,0xB8,0x07,0xD0,
+                                               0,40,0,40,0x05,0xDC,0x03,0xE8])
+    }
     func magnify() {
         // 3000 x 2000 centred at (3000, 2000) on a 6000 x 4000 sensor.
         frame.replaceSubrange(20..<28, with: [0x0B,0xB8,0x07,0xD0,0x0B,0xB8,0x07,0xD0])
@@ -92,6 +101,10 @@ private actor CameraScript {
             // Advertise pairing only on the wizard. Both setups offer app control.
             data = Data(repeating: 0, count: 11)
             data += wizard ? Data([2,0,0,0, 0x2B,0x95, 0x35,0x94]) : Data([1,0,0,0, 0x35,0x94])
+            if mediaCapture {
+                data[11] += 1
+                data += Data([0x07,0x92])
+            }
             data += Data(repeating: 0, count: 16)
             for text in ["Nikon", "ZR", "1.20", serial] {
                 data.append(UInt8(text.utf16.count + 1))
@@ -115,6 +128,7 @@ private actor CameraScript {
         case .getDevicePropDescEx:
             data = Data([7,0x50,4,0,1,0x90,1,0x90,1,2,2,0,0x90,1,0x30,2])
         case .initiateCapture, .initiateCaptureRecInMedia, .afDrive:
+            if op == .initiateCaptureRecInMedia { captureSorts.append(key) }
             completion = nextCompletion
             nextCompletion = []
         case .changeAfArea: focusX = key
@@ -543,8 +557,9 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(count, 4)
     }
 
-    private func previewFixture() async throws -> (CameraScript, ConnectionModel) {
+    private func previewFixture(mediaCapture: Bool = false) async throws -> (CameraScript, ConnectionModel) {
         let script = CameraScript()
+        if mediaCapture { await script.advertiseMediaCapture() }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 24), format: format)
@@ -729,6 +744,7 @@ final class ConnectionTests: XCTestCase {
         controls.request(.release)
         XCTAssertFalse(controls.working)
         controls.select(.remote)
+        XCTAssertFalse(controls.request(.release, preserveFocus: true))
         controls.request(.release)
         controls.request(.release)
         try await waitFor(model) { !controls.working }
@@ -742,6 +758,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(ops.filter { $0 == .initiateCapture || $0 == .initiateCaptureRecInMedia }.count, 1)
         XCTAssertFalse(ops.contains(.changeCameraMode))
         XCTAssertFalse(ops.contains(.startLiveView))
+        model.disconnect()
+    }
+
+    func testCurrentFocusReleaseIsExplicitAndDoesNotCarryOverOrRetry() async throws {
+        let (script, model) = try await previewFixture(mediaCapture: true)
+        let controls = model.preview.controls
+        controls.select(.remote)
+        await script.configurePhoto(drive: 2)
+        XCTAssertTrue(controls.request(.release, preserveFocus: true))
+        try await waitFor(model) { !controls.working }
+        XCTAssertEqual(controls.history.first?.outcome, .blocked)
+        await script.configurePhoto(drive: 1)
+        for preserve in [true, false] {
+            XCTAssertTrue(controls.request(.release, preserveFocus: preserve))
+            XCTAssertFalse(controls.request(.release))
+            try await waitFor(model) { !controls.working }
+            XCTAssertEqual(controls.history.first?.outcome, .complete)
+            XCTAssertEqual(controls.history.first?.preserveFocus, preserve)
+        }
+        let sorts = await script.captureSorts
+        XCTAssertEqual(sorts, [0xFFFF_FFFF, 0xFFFF_FFFE])
         model.disconnect()
     }
 
@@ -801,6 +838,32 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(preview.controls.history.first?.outcome, .moved)
         let ops = await script.operations
         XCTAssertEqual(ops.filter { $0 == .changeAfArea || $0 == .afDrive }, [.changeAfArea, .afDrive])
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
+    func testAFOffsetUsesPrimaryAreaEvenWhenAnotherSubjectIsSelected() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        await script.showSelectedSubject()
+        preview.controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        XCTAssertEqual(preview.picture?.focus?.selectedBoxIndex, 1)
+        let grid = try XCTUnwrap(preview.picture?.grid)
+        let rect = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let view = FocusViewport(grid: grid, bounds: rect, image: rect, fill: false)
+        preview.controls.touchEnabled = true
+        XCTAssertTrue(preview.controls.request(.focus, point: .init(x: 2970, y: 2010),
+                                               displayed: grid, viewport: view))
+        try await waitFor(model) { preview.controls.history.first?.afOffset != nil }
+        let offset = try XCTUnwrap(preview.controls.history.first?.afOffset)
+        XCTAssertTrue(offset.landscape && offset.inside)
+        XCTAssertEqual(offset.boxCount, 2)
+        XCTAssertEqual(offset.dxPt, 3)
+        XCTAssertEqual(offset.dyPt, -1)
         model.disconnect()
         try await waitFor(model) { !preview.active }
     }

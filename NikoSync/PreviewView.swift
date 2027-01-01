@@ -8,8 +8,9 @@ final class PreviewCanvas: UIView {
     weak var preview: LivePreview?
     var fill = false { didSet { if oldValue != fill { setNeedsDisplay() } } }
     var reveal: (() -> Void)?
-    private var shown: (CGRect, FocusGrid?)?
-    private var target: (grid: FocusGrid, point: FocusGrid.Point)?
+    private var shown: FocusViewport?
+    private var target: (view: FocusViewport, point: FocusGrid.Point)?
+    private var clearTarget: Task<Void, Never>?
     var showFocus = false {
         didSet {
             guard oldValue != showFocus else { return }
@@ -25,10 +26,16 @@ final class PreviewCanvas: UIView {
 
     @objc func tapped(_ gesture: UITapGestureRecognizer) {
         guard let controls = preview?.controls, controls.touchEnabled else { reveal?(); return }
-        guard let (rect, grid) = shown, let grid,
-              let point = grid.point(gesture.location(in: self), in: rect) else { return }
-        if controls.request(.focus, point: point, displayed: grid) {
-            target = (grid, point)
+        guard showFocus, let view = shown,
+              let point = view.point(gesture.location(in: self), bounds: bounds, fill: fill) else { return }
+        if controls.request(.focus, point: point, displayed: view.grid, viewport: view) {
+            target = (view, point)
+            clearTarget?.cancel()
+            clearTarget = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                self?.target = nil
+                self?.setNeedsDisplay()
+            }
             setNeedsDisplay()
         }
     }
@@ -36,21 +43,25 @@ final class PreviewCanvas: UIView {
     override func draw(_ rect: CGRect) {
         UIColor.black.setFill()
         UIRectFill(bounds)
+        shown = nil
         guard let preview, let picture = preview.picture, !bounds.isEmpty else { return }
         let rect = PreviewLayout.rect(for: picture.image.size, in: bounds, fill: fill)
-        shown = (rect, picture.grid)
         picture.image.draw(in: rect)
         if showFocus, let grid = picture.grid, let focus = picture.focus {
-            drawFocus(focus, grid: grid, rect: rect)
+            let view = FocusViewport(grid: grid, bounds: bounds, image: rect, fill: fill)
+            shown = view
+            drawFocus(focus, view: view)
+        } else {
+            target = nil
         }
         preview.didDraw(picture)
     }
 
-    private func drawFocus(_ focus: PTPLiveViewFocusInfo, grid: FocusGrid, rect: CGRect) {
+    private func drawFocus(_ focus: PTPLiveViewFocusInfo, view: FocusViewport) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        context.clip(to: rect)
+        context.clip(to: view.image)
         func outline(_ path: UIBezierPath, color: UIColor) {
             UIColor.black.withAlphaComponent(0.7).setStroke()
             path.lineWidth = 4
@@ -59,27 +70,32 @@ final class PreviewCanvas: UIView {
             path.lineWidth = 2
             path.stroke()
         }
-        if let target, target.grid == grid {
-            let p = grid.position(x: CGFloat(target.point.x), y: CGFloat(target.point.y), in: rect)
+        if let target, target.view == view {
+            let p = view.grid.position(x: CGFloat(target.point.x), y: CGFloat(target.point.y), in: view.image)
             outline(UIBezierPath(ovalIn: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22)),
                     color: .systemYellow)
         } else {
             target = nil
         }
-        let index = focus.selectedBoxIndex ?? 0
-        guard focus.boxes.indices.contains(index) else { return }
-        let box = focus.boxes[index]
-        let x = CGFloat(box.centerX), y = CGFloat(box.centerY)
-        let w = CGFloat(box.width) / 2, h = CGFloat(box.height) / 2
-        let a = grid.position(x: x - w, y: y - h, in: rect)
-        let b = grid.position(x: x + w, y: y + h, in: rect)
-        let bounds = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+        // Nikon box zero is the AF area. A selected face/eye can be well
+        // outside its centre and must not replace it as the tap feedback.
+        guard let primary = focus.boxes.first else { return }
+        func path(_ box: PTPLiveViewAFBox) -> UIBezierPath {
+            UIBezierPath(rect: view.box(x: box.centerX, y: box.centerY,
+                                        width: box.width, height: box.height))
+        }
+        if let index = focus.selectedBoxIndex, index > 0, focus.boxes.indices.contains(index) {
+            context.saveGState()
+            context.setLineDash(phase: 0, lengths: [4, 4])
+            outline(path(focus.boxes[index]), color: .white)
+            context.restoreGState()
+        }
         let color: UIColor
         if focus.focusDriving == true { color = .systemCyan }
         else if focus.focusResult == .focused { color = .systemGreen }
         else if focus.focusResult == .notFocused { color = .systemOrange }
         else { color = .white }
-        outline(UIBezierPath(rect: bounds), color: color)
+        outline(path(primary), color: color)
     }
 }
 
@@ -303,7 +319,7 @@ struct PreviewView: View {
     private var modeHint: String {
         switch controls.mode {
         case .tether: return "本体優先。まず映像を開始せずに本体操作を確認します。ライブビュー併用時は本体の操作が制限される場合があります。"
-        case .remote: return "操作欄は横にスクロールできます。タッチAFをオンにすると黄丸がタップ位置、四角が ZR の AF 枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
+        case .remote: return "黄丸はタップ直後の位置です。実線は ZR の主AF枠、白い破線は選択中の被写体枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
         case .monitor: return "本体操作と映像確認用です。アプリから撮影や AF を行いません。"
         }
     }
