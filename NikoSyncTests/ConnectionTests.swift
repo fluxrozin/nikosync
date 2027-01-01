@@ -39,6 +39,15 @@ private actor CameraScript {
     func changePreviewSize() { settings[PTPPropertyCode.liveViewImageSize.rawValue] = Data([3]) }
     var observations: [HostProbeVerdict] = [.open, .noRoute, .open]
     var refuseOnce = false
+    var refuseControl = false
+    var switchOnControl = false
+    var wizard = true
+
+    func useExistingSetup(refused: Bool = false, changeBody: Bool = false) {
+        wizard = false
+        refuseControl = refused
+        switchOnControl = changeBody
+    }
 
     func keepOldAP() { observations = [] }
     func observe() -> HostProbeVerdict {
@@ -70,9 +79,9 @@ private actor CameraScript {
         var data = Data()
         switch op {
         case .getDeviceInfo:
-            // PTP header, two operations, empty events/properties/format arrays.
+            // Advertise pairing only on the wizard. Both setups offer app control.
             data = Data(repeating: 0, count: 11)
-            data += Data([2,0,0,0, 0x2B,0x95, 0x35,0x94])
+            data += wizard ? Data([2,0,0,0, 0x2B,0x95, 0x35,0x94]) : Data([1,0,0,0, 0x35,0x94])
             data += Data(repeating: 0, count: 16)
             for text in ["Nikon", "ZR", "1.20", serial] {
                 data.append(UInt8(text.utf16.count + 1))
@@ -105,7 +114,13 @@ private actor CameraScript {
             data[7] = 8
             data[15] = 4
             data += Data([23,0,0,0])
-        case .openSession, .closeSession, .confirmPairing, .changeApplicationMode,
+        case .changeApplicationMode:
+            if switchOnControl { changeBody() }
+            if refuseControl {
+                let denied = try PTPOperationResponse(payloadBytes: [0x0F,0x20,1,0,0,0])
+                return PTPIPTransactionResult(operationResponse: denied, data: Data())
+            }
+        case .openSession, .closeSession, .confirmPairing,
              .getVendorStorageIDs, .getVendorPropCodes: break
         default: XCTFail("Unexpected operation: \(op)")
         }
@@ -256,6 +271,58 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(commands.filter { $0 == .confirmPairing }.count, 1)
         model.disconnect()
         try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testUnregisteredAPRequiresExplicitExistingSetupThenRestoresAndReconnects() async throws {
+        let script = CameraScript()
+        await script.useExistingSetup()
+        let store = UserDefaults(suiteName: UUID().uuidString)!
+        let camera = WiFiCamera { _, guid in await script.dial(guid) }
+        let model = ConnectionModel(defaults: store, camera: camera, network: network(script))
+        model.discover()
+        try await waitFor(model) { model.phase == .failed(.noChallenge) }
+        XCTAssertEqual(model.attempts.first?.stage, .challenge)
+        XCTAssertNil(model.profile)
+        let before = await script.operations
+        XCTAssertFalse(before.contains(.changeApplicationMode))
+
+        model.useExistingSetup = true
+        model.discover()
+        try await waitFor(model) { model.profile?.verified == true }
+        XCTAssertEqual(model.attempts.first?.kind, .restore)
+        XCTAssertEqual(model.attempts.first?.outcome, "ready")
+        XCTAssertFalse(model.report.contains("fixture-01"))
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        let reopened = ConnectionModel(defaults: store, camera: camera, network: network(script))
+        reopened.discover()
+        try await waitFor(reopened) { reopened.attempts.first?.kind == .reconnect }
+        XCTAssertEqual(reopened.attempts.first?.outcome, "ready")
+        let commands = await script.operations
+        XCTAssertFalse(commands.contains(.getPairingInfo))
+        XCTAssertFalse(commands.contains(.confirmPairing))
+        XCTAssertEqual(commands.filter { $0 == .changeApplicationMode }.count, 2)
+        reopened.disconnect()
+        try await waitFor(reopened) { reopened.phase == .idle }
+    }
+
+    func testExistingSetupRequiresCameraAcceptanceAndStableIdentity() async throws {
+        for refused in [true, false] {
+            let script = CameraScript()
+            await script.useExistingSetup(refused: refused, changeBody: !refused)
+            let model = makeModel(script)
+            model.useExistingSetup = true
+            model.discover()
+            let reason: LinkFailure = refused ? .profileRequired : .wrongBody
+            try await waitFor(model) { model.phase == .failed(reason) }
+            XCTAssertNil(model.profile)
+            XCTAssertEqual(model.attempts.first?.kind, .restore)
+            let commands = await script.operations
+            XCTAssertFalse(commands.contains(.confirmPairing))
+            XCTAssertFalse(commands.contains(.getStorageIDs))
+            model.route = .router
+            XCTAssertFalse(model.useExistingSetup)
+        }
     }
 
     func testUnchangedAPCannotStartVerificationAndCancelStopsWatch() async throws {

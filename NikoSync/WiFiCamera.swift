@@ -198,8 +198,8 @@ private struct PairingComplete: Error {
 actor IdentifiedTransport: CameraTransport {
     nonisolated let kind = CameraTransportKind.ptpIP
     private let base: any CameraTransport
-    private let expected: Data?
-    private var body: Data?
+    private let intent: WiFiCamera.Intent
+    private(set) var body: Data?
     private var identityFailure = LinkFailure.noIdentity
     private var supportsPairing = false
     private var opened = false
@@ -265,9 +265,9 @@ actor IdentifiedTransport: CameraTransport {
         return restored
     }
 
-    init(_ base: any CameraTransport, expected: Data?) {
+    init(_ base: any CameraTransport, intent: WiFiCamera.Intent) {
         self.base = base
-        self.expected = expected
+        self.intent = intent
     }
 
     nonisolated func close() { base.close() }
@@ -318,9 +318,12 @@ actor IdentifiedTransport: CameraTransport {
             guard opened else { throw LinkFailure.busy }
         default:
             guard body != nil else { throw identityFailure }
-            if expected == nil {
+            if intent == .pair {
                 guard supportsPairing, op == .getPairingInfo || op == .confirmPairing
-                else { throw LinkFailure.noChallenge }
+                else {
+                    stage = .challenge
+                    throw LinkFailure.noChallenge
+                }
             } else if op == .getPairingInfo || op == .confirmPairing {
                 throw LinkFailure.rejected
             }
@@ -431,6 +434,9 @@ actor IdentifiedTransport: CameraTransport {
             opened = response == .ok
         }
         if op == .getDeviceInfo {
+            // During restoration the pre-control probe pins the body for this
+            // session only. A registered camera must also match the stored key.
+            let previous = body
             body = nil
             guard response == .ok else {
                 identityFailure = response == .deviceBusy ? .busy : .noIdentity
@@ -440,7 +446,8 @@ actor IdentifiedTransport: CameraTransport {
                 let info = try PTPDeviceInfo(data: reply.data)
                 let key = try Self.bodyKey(model: info.model, manufacturer: info.manufacturer,
                                            serial: info.serialNumber)
-                if let expected, key != expected { throw LinkFailure.wrongBody }
+                if let previous, previous != key { throw LinkFailure.wrongBody }
+                if case .registered(let expected) = intent, key != expected { throw LinkFailure.wrongBody }
                 supportsPairing = info.supports(.getPairingInfo)
                 body = key
             } catch {
@@ -471,9 +478,13 @@ struct WiFiCamera {
     typealias Dial = @Sendable (String, Data) async throws -> any CameraTransport
     typealias Approval = @Sendable (String?) async -> Bool
 
+    enum Intent: Equatable {
+        case pair, restore, registered(Data)
+    }
+
     enum Result {
         case paired(Data)
-        case connected(NativeCameraSession, IdentifiedTransport)
+        case connected(NativeCameraSession, IdentifiedTransport, Data)
     }
 
     var dial: Dial = { host, guid in
@@ -513,28 +524,32 @@ struct WiFiCamera {
         return result
     }
 
-    func open(host: String, guid: Data, expected: Data?, approve: @escaping Approval) async throws -> Result {
+    func open(host: String, guid: Data, intent: Intent, approve: @escaping Approval) async throws -> Result {
         let wire = try await dial(host, guid)
-        let transport = IdentifiedTransport(wire, expected: expected)
+        let transport = IdentifiedTransport(wire, intent: intent)
         return try await withTaskCancellationHandler {
             do {
                 try Task.checkCancellation()
                 let session = try await NativeCameraSession.establish(
                     transport: transport, host: host, cameraName: (wire as? PTPIPTransport)?.cameraName,
-                    requestPairing: expected == nil,
+                    requestPairing: intent == .pair,
                     onPairingChallenge: { challenge in await approve(challenge.pin) })
-                guard let expected else {
+                guard intent != .pair else {
                     await session.shutdown()
                     throw LinkFailure.noChallenge
                 }
                 let id = session.identity
-                let actual = try IdentifiedTransport.bodyKey(
-                    model: id.model, manufacturer: id.manufacturer, serial: id.serialNumber)
-                guard actual == expected else {
+                guard let body = await transport.body,
+                      let actual = try? IdentifiedTransport.bodyKey(model: id.model,
+                          manufacturer: id.manufacturer, serial: id.serialNumber) else {
+                    await session.shutdown()
+                    throw LinkFailure.noIdentity
+                }
+                guard actual == body else {
                     await session.shutdown()
                     throw LinkFailure.wrongBody
                 }
-                return .connected(session, transport)
+                return .connected(session, transport, body)
             } catch let complete as PairingComplete {
                 return .paired(complete.body)
             } catch {

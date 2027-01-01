@@ -3,6 +3,23 @@ import XCTest
 
 final class RotationTests: XCTestCase {
     @MainActor
+    func testUnregisteredCameraSetupChoiceDoesNotStartConnecting() {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let setup = app.segmentedControls.firstMatch
+        XCTAssertTrue(setup.waitForExistence(timeout: 8))
+        let wizard = setup.buttons["新規追加"]
+        let existing = setup.buttons["既存の設定"]
+        XCTAssertTrue(wizard.isSelected)
+        existing.tap()
+        XCTAssertTrue(existing.isSelected)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "確認番号なし")).firstMatch.waitForExistence(timeout: 4))
+        wizard.tap()
+        XCTAssertTrue(wizard.isSelected)
+    }
+
+    @MainActor
     private func openOfflineControls(_ app: XCUIApplication) {
         app.launch()
         let offline = app.buttons["offlineControls"]

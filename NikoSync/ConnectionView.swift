@@ -12,6 +12,10 @@ struct ConnectionView: View {
         model.profile?.verified == false && model.profile?.route == .camera && model.route == .camera
     }
 
+    private var unregisteredAP: Bool {
+        model.route == .camera && model.profile == nil
+    }
+
     var body: some View {
         List {
             Section {
@@ -77,7 +81,8 @@ struct ConnectionView: View {
             if model.route == .camera {
                 Text("約45秒間、Bonjour と PTP/IP の応答を探します。候補が1件なら自動で接続を開始します。")
             }
-        case .connecting: ProgressView("ZR に接続中…")
+        case .connecting:
+            ProgressView(unregisteredAP && model.useExistingSetup ? "ZR の既存の接続設定を確認中…" : "ZR に接続中…")
         case .reading: ProgressView("電池・カード情報を取得中…")
         case .closing: ProgressView("接続を終了中…")
         case .approval(let pin):
@@ -110,7 +115,20 @@ struct ConnectionView: View {
                 Text("停止箇所　\(stage.title)").font(.headline)
                 Text(attempt.diagnostic).font(.footnote.monospaced()).textSelection(.enabled)
             }
-            Text(error.message)
+            if unregisteredAP && error == .noChallenge {
+                Text("ZR から新規登録の確認番号を取得できませんでした。以前このアプリで登録した設定を ZR で選んでいる場合は、その設定で接続を試せます。")
+                Button("既存の設定で自動検出して接続") {
+                    enteringIP = false
+                    model.useExistingSetup = true
+                    model.discover()
+                }
+                .buttonStyle(.borderedProminent)
+            } else if unregisteredAP && model.useExistingSetup &&
+                        (error == .profileRequired || error == .handshakeRejected || error == .rejected) {
+                Text("ZR が接続を許可しませんでした。以前 NikoSync で登録した設定と他の端末の接続を確認してください。再登録する場合は、既存の設定を残し、ZR とアプリの両方で「新規追加」を選んでください。")
+            } else {
+                Text(error.message)
+            }
             if error == .permission, let url = URL(string: UIApplication.openSettingsURLString) {
                 Link("NikoSync の設定を開く", destination: url)
             }
@@ -127,8 +145,18 @@ struct ConnectionView: View {
                 Text("2. iPhone を ZR の Wi-Fi に接続し、「自動検出して接続」を押します。再登録は不要です。")
             } else if model.route == .camera && model.profile != nil {
                 Text("ZR の［PCと接続］で保存した接続設定を選び、iPhone をその Wi-Fi に接続してください。")
-            } else if model.route == .camera {
-                Text("ZR の［PCと接続］で［カメラコントロールモード］を選び、iPhone を ZR の Wi-Fi に接続します。初回は Wireless Transmitter Utility の案内を表示したまま検索してください。")
+            } else if unregisteredAP {
+                Text("ZR の［PCと接続］→［カメラコントロールモード］で使う接続設定を選んでください。")
+                Picker("ZR の接続設定", selection: $model.useExistingSetup) {
+                    Text("新規追加").tag(false)
+                    Text("既存の設定").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if model.useExistingSetup {
+                    Text("ZR で以前 NikoSync とペアリングした設定を選び、その Wi-Fi に参加してください。ZR が接続を許可すると、確認番号なしでこの iPhone に登録します。")
+                } else {
+                    Text("ZR の［接続設定］→［新規追加］で表示された Wi-Fi に参加し、Wireless Transmitter Utility の案内を表示したまま検索してください。")
+                }
             } else {
                 Text("ZR の［PCと接続］でカメラコントロールを選び、ルーターまたはこの iPhone の共有ネットワークに参加させてください。")
             }
@@ -185,7 +213,7 @@ struct ConnectionView: View {
                 enteringIP = false
                 model.connect()
             } label: {
-                Text(pendingAP ? "登録後の接続を確認" : (model.profile == nil ? "初回登録を開始" : "再接続"))
+                Text(manualTitle)
                     .frame(maxWidth: .infinity).bold()
             }
             .buttonStyle(.bordered)
@@ -202,6 +230,12 @@ struct ConnectionView: View {
                 Text("Bonjour の検出結果を選ぶか、カメラ自身のローカル IPv4 を入力してください。")
             }
         }
+    }
+
+    private var manualTitle: String {
+        if pendingAP { return "登録後の接続を確認" }
+        if model.profile != nil { return "再接続" }
+        return unregisteredAP && model.useExistingSetup ? "既存の設定で接続" : "初回登録を開始"
     }
 
     @ViewBuilder private func details(_ info: CameraInfo) -> some View {

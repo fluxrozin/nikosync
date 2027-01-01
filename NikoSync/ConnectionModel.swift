@@ -18,7 +18,7 @@ struct CameraProfile: Codable {
 /// Deliberately closed fields. Never export the host, PIN, camera name, body key or SDK errors.
 struct ConnectionAttempt: Identifiable, Codable {
     enum Kind: String, Codable {
-        case discovery, pairing, apReturn, verification, reconnect, recovery
+        case discovery, pairing, restore, apReturn, verification, reconnect, recovery
     }
     let id: UUID
     let date: Date
@@ -50,9 +50,17 @@ final class ConnectionModel: ObservableObject {
     }
 
     @Published var host: String
+    @Published var useExistingSetup = false {
+        didSet {
+            if useExistingSetup != oldValue {
+                search = nil
+                if phase.canStart { phase = .idle }
+            }
+        }
+    }
     @Published var route: WiFiRoute {
         didSet {
-            if oldValue != route { search = nil; host = "" }
+            if oldValue != route { useExistingSetup = false; search = nil; host = "" }
         }
     }
     @Published private(set) var phase: Phase = .idle
@@ -128,8 +136,8 @@ final class ConnectionModel: ObservableObject {
     }
 
     private var nextKind: ConnectionAttempt.Kind {
-        profile == nil ? .pairing :
-            (profile?.verified == true ? .reconnect : .verification)
+        if let profile { return profile.verified ? .reconnect : .verification }
+        return route == .camera && useExistingSetup ? .restore : .pairing
     }
 
     private func start(_ address: String, route: WiFiRoute, kind: ConnectionAttempt.Kind) {
@@ -151,7 +159,15 @@ final class ConnectionModel: ObservableObject {
         var link: NativeCameraSession?
         do {
             try Task.checkCancellation()
-            let result = try await open(address)
+            let intent: WiFiCamera.Intent
+            if let profile {
+                intent = .registered(profile.body)
+            } else if kind == .restore && route == .camera {
+                intent = .restore
+            } else {
+                intent = .pair
+            }
+            let result = try await open(address, intent: intent)
             switch result {
             case .paired(let body):
                 try Task.checkCancellation()
@@ -170,13 +186,12 @@ final class ConnectionModel: ObservableObject {
                 guard !Task.isCancelled else { finish(.idle); return }
                 start(address, route: route, kind: .verification)
                 return
-            case .connected(let session, let transport):
+            case .connected(let session, let transport, let body):
                 link = session
                 try Task.checkCancellation()
                 phase = .reading
                 let snapshot = try await WiFiCamera.snapshot(session)
                 try Task.checkCancellation()
-                guard let body = profile?.body else { throw LinkFailure.noIdentity }
                 save(CameraProfile(host: address, route: route, body: body, verified: true))
                 timer?.cancel()
                 record(kind, route, date, began, "ready")
@@ -195,15 +210,14 @@ final class ConnectionModel: ObservableObject {
         }
     }
 
-    private func open(_ address: String) async throws -> WiFiCamera.Result {
-        let expected = profile?.body
+    private func open(_ address: String, intent: WiFiCamera.Intent) async throws -> WiFiCamera.Result {
         let approve: WiFiCamera.Approval = { [weak self] pin in
             await self?.requestApproval(pin) ?? false
         }
         do {
-            return try await camera.open(host: address, guid: guid, expected: expected, approve: approve)
+            return try await camera.open(host: address, guid: guid, intent: intent, approve: approve)
         } catch {
-            guard expected != nil, !Task.isCancelled else { throw error }
+            guard case .registered = intent, !Task.isCancelled else { throw error }
             let delay: Duration
             switch LinkFailure.classify(error) {
             case .busy: delay = restartDelay
@@ -212,7 +226,7 @@ final class ConnectionModel: ObservableObject {
             }
             try await Task.sleep(for: delay)
             try Task.checkCancellation()
-            return try await camera.open(host: address, guid: guid, expected: expected, approve: approve)
+            return try await camera.open(host: address, guid: guid, intent: intent, approve: approve)
         }
     }
 
@@ -361,6 +375,7 @@ final class ConnectionModel: ObservableObject {
         preview.clearHistory()
         preview.controls.clear()
         profile = nil
+        useExistingSetup = false
         host = ""
         search = nil
         phase = .idle
