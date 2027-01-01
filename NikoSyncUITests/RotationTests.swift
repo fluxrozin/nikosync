@@ -10,8 +10,15 @@ final class RotationTests: XCTestCase {
         defer { phone.orientation = .portrait }
         app.launch()
         let offline = app.buttons["offlineControls"]
-        XCTAssertTrue(offline.waitForExistence(timeout: 12))
-        if !offline.isHittable { app.swipeUp() }
+        // SwiftUI List creates off-screen rows lazily. Scroll before
+        // asserting that the button is available on smaller simulators.
+        for _ in 0..<3 {
+            if offline.exists && offline.isHittable { break }
+            app.swipeUp()
+        }
+        guard offline.waitForExistence(timeout: 5), offline.isHittable else {
+            return XCTFail("未接続の本体操作ボタンを表示できません")
+        }
         offline.tap()
         let title = app.staticTexts["controlTitle"]
         XCTAssertTrue(title.waitForExistence(timeout: 8))
