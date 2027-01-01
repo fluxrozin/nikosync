@@ -38,7 +38,8 @@ private actor CameraScript {
     var captureSorts: [UInt32] = []
     var mediaCapture = false
     func advertiseMediaCapture() { mediaCapture = true }
-    func showSelectedSubject() {
+    func showSelectedSubject(rotation: PTPLiveViewRotation) {
+        frame[839] = rotation.rawValue
         // AF area at (3000, 2000), selected subject at (1500, 1000).
         frame.replaceSubrange(43..<46, with: [1, 2, 1])
         frame.replaceSubrange(48..<64, with: [0,100,0,80,0x0B,0xB8,0x07,0xD0,
@@ -847,12 +848,13 @@ final class ConnectionTests: XCTestCase {
         let preview = model.preview
         await script.configurePhoto(drive: 1)
         await script.enableAF()
-        await script.showSelectedSubject()
+        await script.showSelectedSubject(rotation: .landscape)
         preview.controls.select(.remote)
         preview.start()
         try await waitFor(model) { preview.picture != nil }
         XCTAssertEqual(preview.picture?.focus?.selectedBoxIndex, 1)
         let grid = try XCTUnwrap(preview.picture?.grid)
+        XCTAssertEqual(grid.rotation, 0)
         let rect = CGRect(x: 0, y: 0, width: 600, height: 400)
         let view = FocusViewport(grid: grid, bounds: rect, image: rect, fill: false)
         preview.controls.touchEnabled = true

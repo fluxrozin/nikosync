@@ -2,6 +2,19 @@ import XCTest
 @testable import NikoSync
 
 final class ControlPolicyTests: XCTestCase {
+    func testLandscapePhoneKeepsOffsetsInScreenAxesWhenCameraTurnsLeft() {
+        let grid = FocusGrid(width: 6000, height: 4000, rotation: -90)
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let image = PreviewLayout.rect(for: CGSize(width: 400, height: 600), in: bounds, fill: false)
+        let view = FocusViewport(grid: grid, bounds: bounds, image: image, fill: false)
+        let box = view.box(x: 3000, y: 2000, width: 100, height: 80)
+        let offset = view.offset(from: .init(x: 2970, y: 2010), to: box, sampleMS: 200, count: 2)
+        XCTAssertTrue(offset.landscape)
+        XCTAssertEqual(offset.rotation, -90)
+        XCTAssertEqual(offset.dxPt, -1)
+        XCTAssertEqual(offset.dyPt, -3)
+    }
+
     func testLandscapeTapRequiresCurrentLayoutAndMeasuresReturnedBoxInPoints() throws {
         let grid = FocusGrid(width: 6000, height: 4000, rotation: 90)
         let bounds = CGRect(x: 0, y: 0, width: 800, height: 400)
