@@ -69,15 +69,33 @@ final class RotationTests: XCTestCase {
         let title = app.staticTexts["controlTitle"]
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight, .portrait] {
             phone.orientation = orientation
-            let end = Date().addingTimeInterval(8)
-            while Date() < end {
+            // Both landscape orientations have the same aspect ratio. The
+            // previous window may still be visible while UIKit rotates it.
+            let deadline = ContinuousClock.now + .seconds(8)
+            var stableSince: ContinuousClock.Instant?
+            var stableFrame: CGRect?
+            var settled = false
+            while ContinuousClock.now < deadline {
                 let frame = app.windows.firstMatch.frame
-                if (frame.width > frame.height) == orientation.isLandscape && title.isHittable { break }
+                if phone.orientation == orientation, !frame.isEmpty,
+                   (frame.width > frame.height) == orientation.isLandscape, title.isHittable {
+                    if frame != stableFrame {
+                        stableFrame = frame
+                        stableSince = .now
+                    }
+                    if let stableSince, ContinuousClock.now - stableSince >= .milliseconds(600) {
+                        settled = true
+                        break
+                    }
+                } else {
+                    stableFrame = nil
+                    stableSince = nil
+                }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             }
-            let frame = app.windows.firstMatch.frame
-            XCTAssertEqual(frame.width > frame.height, orientation.isLandscape)
-            XCTAssertTrue(title.isHittable)
+            guard settled else {
+                return XCTFail("回転後のウィンドウと操作画面が安定しませんでした（\(orientation.rawValue)）")
+            }
         }
     }
 }
