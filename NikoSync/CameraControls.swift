@@ -53,7 +53,7 @@ struct ControlRecord: Identifiable, Codable {
     var build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     let sessionID: UUID?
     let route: WiFiRoute?
-    let previewID: UUID?
+    let previewID: String?
     let mode: TestMode
     let ms: Int
     var body: BodyAction?
@@ -91,7 +91,7 @@ final class CameraControls: ObservableObject {
     private var transport: IdentifiedTransport?
     private var session: NativeCameraSession?
     private var route: WiFiRoute?
-    private var previewID: UUID?
+    private var previewID: String?
     private var pending: Request?
     private var task: Task<Void, Never>?
     private var lastFrame: ContinuousClock.Instant?
@@ -133,7 +133,7 @@ final class CameraControls: ObservableObject {
         marker = nil
     }
 
-    func beginPreview(_ id: UUID) {
+    func beginPreview(_ id: String) {
         previewID = id
         marker = nil
         touchEnabled = false
