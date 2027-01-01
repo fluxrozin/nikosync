@@ -7,6 +7,10 @@ struct ConnectionView: View {
     @FocusState private var enteringIP: Bool
     @State private var confirmForget = false
 
+    private var pendingAP: Bool {
+        model.profile?.verified == false && model.profile?.route == .camera && model.route == .camera
+    }
+
     var body: some View {
         List {
             Section {
@@ -18,7 +22,7 @@ struct ConnectionView: View {
                     Button("キャンセル", role: .cancel) { model.disconnect() }
                 }
             } header: {
-                Text("M0-2   /   Wi-Fi 接続")
+                Text("M0-2   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
             }
             if model.phase.canStart {
                 setup
@@ -48,12 +52,17 @@ struct ConnectionView: View {
     @ViewBuilder private var status: some View {
         switch model.phase {
         case .idle:
-            Label(model.profile == nil ? "未登録" : "未接続", systemImage: "camera")
-                .font(.title2.bold())
+            if pendingAP {
+                Label("承認済み・接続確認待ち", systemImage: "checkmark.circle")
+                    .font(.headline)
+            } else {
+                Label(model.profile == nil ? "未登録" : "未接続", systemImage: "camera")
+                    .font(.title2.bold())
+            }
         case .searching:
             ProgressView("カメラを検索中…")
             if model.route == .camera {
-                Text("Bonjour で見つからない場合は、接続中の Wi-Fi 内で PTP/IP を確認します。約20秒かかることがあります。")
+                Text("Bonjour と Wi-Fi のルーター情報を確認中です。どちらもない場合は PTP/IP の検索に約20秒かかることがあります。")
             }
         case .connecting: ProgressView("ZR に接続中…")
         case .reading: ProgressView("電池・カード情報を取得中…")
@@ -77,9 +86,16 @@ struct ConnectionView: View {
                 .foregroundStyle(.mint).font(.title2.bold())
             Text("本体を照合しました。撮影・画像転送は未実装です。").font(.footnote)
         case .failed(let error):
-            Label("接続できません", systemImage: "exclamationmark.triangle")
+            Label(pendingAP ? "承認後の接続を確認できません" : "接続できません", systemImage: "exclamationmark.triangle")
                 .font(.headline).foregroundStyle(.orange)
+            if let attempt = model.attempts.first, attempt.outcome == error.rawValue, let stage = attempt.stage {
+                Text("停止箇所　\(stage.title)").font(.headline)
+                Text(attempt.diagnostic).font(.footnote.monospaced()).textSelection(.enabled)
+            }
             Text(error.message)
+            if error == .permission, let url = URL(string: UIApplication.openSettingsURLString) {
+                Link("NikoSync の設定を開く", destination: url)
+            }
         }
     }
 
@@ -88,7 +104,12 @@ struct ConnectionView: View {
             Picker("接続先の種類", selection: $model.route) {
                 ForEach(WiFiRoute.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            if model.route == .camera {
+            if pendingAP {
+                Text("1. ZR のペアリング完了画面を中央ボタンで確定し、［PCと接続］で保存した接続設定を選びます。")
+                Text("2. iPhone の「設定」で ZR の Wi-Fi に再参加し、戻って「登録後の接続を確認」を押します。検索や再登録は不要です。")
+            } else if model.route == .camera && model.profile != nil {
+                Text("ZR の［PCと接続］で保存した接続設定を選び、iPhone をその Wi-Fi に接続してください。")
+            } else if model.route == .camera {
                 Text("ZR の［PCと接続］で［カメラコントロールモード］を選び、iPhone を ZR の Wi-Fi に接続します。初回は Wireless Transmitter Utility の案内を表示したまま検索してください。")
             } else {
                 Text("ZR の［PCと接続］でカメラコントロールを選び、ルーターまたはこの iPhone の共有ネットワークに参加させてください。")
@@ -128,7 +149,7 @@ struct ConnectionView: View {
                 enteringIP = false
                 model.connect()
             } label: {
-                Text(model.profile == nil ? "初回登録を開始" : "再接続")
+                Text(pendingAP ? "登録後の接続を確認" : (model.profile == nil ? "初回登録を開始" : "再接続"))
                     .frame(maxWidth: .infinity).bold()
             }
             .buttonStyle(.borderedProminent)
@@ -140,7 +161,7 @@ struct ConnectionView: View {
             Text(model.profile?.verified == true ? "登録済みの ZR" : "接続先")
         } footer: {
             if model.route == .camera {
-                Text("ZR の Wi-Fi に直接参加しているときに検索してください。Bonjour と PTP/IP を確認します。手入力する場合は Wi-Fi 詳細の「ルーター」欄を確認してください。")
+                Text("ZR の Wi-Fi に直接参加している場合だけ「Wi-Fi のルーター」を選べます。手入力する場合は Wi-Fi 詳細の「ルーター」欄を確認してください。")
             } else {
                 Text("Bonjour の検出結果を選ぶか、カメラ自身のローカル IPv4 を入力してください。")
             }
@@ -189,7 +210,7 @@ private struct HistoryView: View {
             Section("接続履歴・最大100件") {
                 ForEach(model.attempts) { attempt in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(attempt.route.rawValue) · \(attempt.kind.rawValue) · \(attempt.outcome)")
+                        Text("\(attempt.route.rawValue) · \(attempt.diagnostic)")
                         Text("\(attempt.date.formatted()) · \(attempt.elapsedMS) ms")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -203,10 +224,31 @@ private struct HistoryView: View {
     }
 }
 
+private extension ConnectionAttempt {
+    var diagnostic: String {
+        [kind.rawValue, stage?.rawValue, outcome].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+private extension LinkStage {
+    var title: String {
+        switch self {
+        case .handshake: return "PTP/IP の通信開始"
+        case .session: return "カメラのセッション開始"
+        case .identity: return "本体の照合"
+        case .challenge: return "確認番号の取得・照合"
+        case .confirmation: return "承認結果の受信"
+        case .control: return "カメラ制御の開始"
+        case .snapshot: return "電池・カード情報の取得"
+        }
+    }
+}
+
 private extension CameraSearch.Status {
     var message: String {
         switch self {
         case .bonjour: return "Bonjour で見つかりました。接続先を選んでください。"
+        case .gateway: return "Bonjour の候補はありません。ZR に直接接続している場合は、下のアドレスを選ぶと手入力を省けます。まだカメラの応答は確認していません。"
         case .responder: return "PTP/IP の応答がありました。候補を選んで接続すると、機種を確認します。"
         case .noWiFi: return "検索に使える Wi-Fi の IPv4 がありません。ZR の Wi-Fi に参加してから再検索してください。"
         case .denied: return "通信が許可されていません。設定でローカルネットワークを許可して再検索してください。"
@@ -221,6 +263,9 @@ private extension LinkFailure {
     var message: String {
         switch self {
         case .permission: return "「設定」で NikoSync のローカルネットワークを許可してください。"
+        case .notListening: return "接続先が PTP/IP の接続を拒否しました。ZR の［PCと接続］で接続設定を選び、Wi-Fi の再開を待ってください。"
+        case .profileRequired: return "ZR で保存済みの接続設定を確認してください。登録が消えている場合は再登録が必要です。"
+        case .handshakeRejected: return "ZR が接続の開始を拒否しました。［PCと接続］の登録状態と他端末の接続を確認してください。"
         case .busy: return "カメラが使用中です。他の端末やアプリの接続を確認してください。"
         case .recording: return "録画中です。本体での録画終了後に再試行してください。"
         case .noChallenge: return "確認番号を取得できません。ZR で PC 接続の新規追加を開いてください。"

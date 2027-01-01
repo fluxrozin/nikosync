@@ -43,7 +43,7 @@ struct CameraAP: Equatable {
 }
 
 struct CameraSearch {
-    enum Status { case bonjour, responder, noBonjour, noWiFi, denied, unanswered, interrupted }
+    enum Status { case bonjour, gateway, responder, noBonjour, noWiFi, denied, unanswered, interrupted }
     let status: Status
     var rows: [CameraCandidate] = []
 
@@ -60,17 +60,18 @@ struct CameraSearch {
         guard route == .camera else { return Self(status: .noBonjour) }
         guard let link = wifi(), !link.hosts.isEmpty else { return Self(status: .noWiFi) }
 
-        // Opening a PTP session just to learn the name can end the pairing
-        // wizard. Check only for a TCP listener, and stop on the first hit.
+        // The Wi-Fi router is a shortcut for manual entry on a camera AP.
+        // Leave even the first TCP connection to the user's explicit action.
         var pending = link.hosts.filter { !held.contains($0) }
-        let gateway = link.gateway.flatMap { pending.contains($0) ? $0 : nil }
-        if let gateway { pending.removeAll { $0 == gateway } }
-        var batch = gateway.map { [$0] } ?? []
-        while !batch.isEmpty || !pending.isEmpty {
-            if batch.isEmpty {
-                batch = Array(pending.prefix(32))
-                pending.removeFirst(batch.count)
-            }
+        if let gateway = link.gateway, pending.contains(gateway) {
+            guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
+            return Self(status: .gateway, rows: [
+                CameraCandidate(host: gateway, name: "Wi-Fi のルーター（未確認）")
+            ])
+        }
+        while !pending.isEmpty {
+            let batch = Array(pending.prefix(32))
+            pending.removeFirst(batch.count)
             guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
             let replies = await check(batch)
             guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
@@ -81,7 +82,6 @@ struct CameraSearch {
                 })
             }
             if replies.values.contains(.denied) { return Self(status: .denied) }
-            batch = []
         }
         return Self(status: .unanswered)
     }
@@ -136,11 +136,22 @@ struct CameraInfo: Equatable {
     let cards: [Card]
 }
 
+enum LinkStage: String, Codable {
+    case handshake, session, identity, challenge, confirmation, control, snapshot
+}
+
+struct LinkIssue: Error {
+    let stage: LinkStage
+    let failure: LinkFailure
+}
+
 enum LinkFailure: String, Error {
     case permission, busy, recording, rejected, noChallenge, noIdentity, wrongBody
     case unsupported, asleep, timeout, network, dropped, cancelled
+    case notListening, profileRequired, handshakeRejected
 
     static func classify(_ error: Error) -> LinkFailure {
+        if let issue = error as? LinkIssue { return issue.failure }
         if let failure = error as? LinkFailure { return failure }
         if error is CancellationError { return .cancelled }
         if error is NikonBodyWake.SilentError { return .asleep }
@@ -148,11 +159,17 @@ enum LinkFailure: String, Error {
         switch native {
         case .localNetworkPermissionDenied: return .permission
         case .connectionFailed(let message) where message.contains("iOS denied"): return .permission
+        // Pinned PTPIPTransport maps ECONNREFUSED to this prefix. Never store
+        // the full diagnostic: it contains the endpoint.
+        case .connectionFailed(let message) where message.hasPrefix("No PTP-IP service answered at "):
+            return .notListening
         case .initFailed(.busy), .operationRejected(_, .deviceBusy),
              .operationRejected(_, .sessionAlreadyOpen): return .busy
         case .cameraRecording: return .recording
         case .pairingChallengeUnavailable: return .noChallenge
-        case .pairingRejected, .savedProfileRequired, .initFailed(.rejectedInitiator),
+        case .savedProfileRequired: return .profileRequired
+        case .initFailed: return .handshakeRejected
+        case .pairingRejected,
              .operationRejected(_, .accessDenied), .operationRejected(.confirmPairing, _): return .rejected
         case .timeout: return .timeout
         case .connectionClosed: return .dropped
@@ -177,6 +194,7 @@ private actor IdentifiedTransport: CameraTransport {
     private var identityFailure = LinkFailure.noIdentity
     private var supportsPairing = false
     private var opened = false
+    private(set) var stage = LinkStage.session
 
     init(_ base: any CameraTransport, expected: Data?) {
         self.base = base
@@ -213,6 +231,15 @@ private actor IdentifiedTransport: CameraTransport {
             }
         }
 
+        // Ignore the SDK's best-effort CloseSession on the failure path.
+        switch op {
+        case .openSession: stage = .session
+        case .getDeviceInfo: stage = .identity
+        case .getPairingInfo: stage = .challenge
+        case .confirmPairing: stage = .confirmation
+        case .closeSession: break
+        default: stage = .control
+        }
         let reply = try await base.executeTransaction(
             operationCode: op, transactionID: transactionID, parameters: parameters,
             dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
@@ -299,7 +326,7 @@ struct WiFiCamera {
                 return .paired(complete.body)
             } catch {
                 wire.close()
-                throw error
+                throw LinkIssue(stage: await transport.stage, failure: LinkFailure.classify(error))
             }
         } onCancel: {
             wire.close()

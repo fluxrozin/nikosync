@@ -27,10 +27,11 @@ struct ConnectionAttempt: Identifiable, Codable {
     let elapsedMS: Int
     let approvalMS: Int
     let outcome: String
+    let stage: LinkStage?
 
     enum CodingKeys: String, CodingKey {
         case id = "run_id"
-        case date, route, kind, elapsedMS, approvalMS, outcome
+        case date, route, kind, elapsedMS, approvalMS, outcome, stage
     }
 }
 
@@ -138,6 +139,12 @@ final class ConnectionModel: ObservableObject {
                 save(CameraProfile(host: address, route: route, body: body, verified: false))
                 timer?.cancel()
                 record(kind, route, date, began, "confirmed")
+                // A camera AP restarts after the operator finishes the wizard
+                // on the body. A fixed delay cannot establish Wi-Fi membership.
+                if route == .camera {
+                    finish(.idle)
+                    return
+                }
                 phase = .restarting
                 do { try await Task.sleep(for: restartDelay) } catch {
                     finish(.idle)
@@ -163,7 +170,8 @@ final class ConnectionModel: ObservableObject {
             timer?.cancel()
             if let link { await shutdown(link) }
             let reason = stopReason ?? LinkFailure.classify(error)
-            record(kind, route, date, began, reason.rawValue)
+            let stage = (error as? LinkIssue)?.stage ?? (link == nil ? .handshake : .snapshot)
+            record(kind, route, date, began, reason.rawValue, stage: stage)
             finish(reason == .cancelled ? .idle : .failed(reason))
         }
     }
@@ -273,9 +281,10 @@ final class ConnectionModel: ObservableObject {
     }
 
     private func record(_ kind: ConnectionAttempt.Kind, _ route: WiFiRoute, _ date: Date,
-                        _ began: ContinuousClock.Instant, _ outcome: String) {
+                        _ began: ContinuousClock.Instant, _ outcome: String, stage: LinkStage? = nil) {
         let attempt = ConnectionAttempt(id: UUID(), date: date, route: route, kind: kind,
-                                        elapsedMS: Self.elapsed(began), approvalMS: approvalMS, outcome: outcome)
+                                        elapsedMS: Self.elapsed(began), approvalMS: approvalMS, outcome: outcome,
+                                        stage: stage)
         attempts = Array(([attempt] + attempts).prefix(100))
         defaults.set(try? JSONEncoder().encode(attempts), forKey: "wifiAttempts")
     }

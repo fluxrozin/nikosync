@@ -67,14 +67,14 @@ private struct ScriptTransport: CameraTransport {
 
 @MainActor
 final class ConnectionTests: XCTestCase {
-    func testPairingWizardWithoutBonjourFindsAPWithoutStartingPairing() async {
+    func testPairingWizardOffersWiFiRouterWithoutOpeningASocket() async {
         let link = CameraAP(address: "192.168.7.9", mask: "255.255.255.0", gateway: "192.168.7.1")
-        let result = await CameraSearch.resolve([], route: .camera, wifi: { link }) { hosts in
-            XCTAssertEqual(hosts, ["192.168.7.1"])
-            return ["192.168.7.1": .open]
+        let result = await CameraSearch.resolve([], route: .camera, wifi: { link }) { _ in
+            XCTFail("Leave the first connection to the user")
+            return [:]
         }
         XCTAssertEqual(result.rows.map(\.host), ["192.168.7.1"])
-        XCTAssertEqual(result.status, .responder)
+        XCTAssertEqual(result.status, .gateway)
     }
 
     func testNoRouterFieldFindsAPWithinActualWiFiPrefix() async {
@@ -122,7 +122,7 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testMissingWiFiDeniedAndChangedLinkNeverProduceCandidates() async {
-        let link = CameraAP(address: "10.3.1.5", mask: "255.255.255.0", gateway: "10.3.1.4")
+        let link = CameraAP(address: "10.3.1.5", mask: "255.255.255.0", gateway: nil)
         let missing = await CameraSearch.resolve([], route: .camera, wifi: { nil }) { _ in
             XCTFail("Missing Wi-Fi"); return [:]
         }
@@ -167,12 +167,45 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { model.phase == .approval("7351") }
         XCTAssertNil(model.profile)
         model.respond(true)
+        try await waitFor(model) { model.profile?.verified == false && model.phase == .idle }
+    }
+
+    func testCameraAPVerificationWaitsForRejoinAndSurvivesFailure() async throws {
+        let script = CameraScript()
+        let store = UserDefaults(suiteName: UUID().uuidString)!
+        let camera = WiFiCamera { _, guid in await script.dial(guid) }
+        let first = ConnectionModel(defaults: store, camera: camera, restartDelay: .zero)
+        first.host = "192.168.7.1"
+        try await approve(first)
+        first.setBackground(true)
+        first.setBackground(false)
+        XCTAssertEqual(first.phase, .idle)
+        XCTAssertEqual(first.attempts.map(\.outcome), ["confirmed"])
+
+        let offline = ConnectionModel(defaults: store, camera: WiFiCamera { _, _ in
+            throw NativeCameraSessionError.connectionFailed("AP restarting")
+        })
+        offline.connect()
+        try await waitFor(offline) { offline.phase == .failed(.network) }
+        XCTAssertEqual(offline.attempts.first?.kind, .verification)
+        XCTAssertEqual(offline.profile?.verified, false)
+
+        let rejoined = ConnectionModel(defaults: store, camera: camera)
+        XCTAssertEqual(rejoined.host, first.host)
+        rejoined.connect()
+        try await waitFor(rejoined) { rejoined.profile?.verified == true }
+        XCTAssertEqual(rejoined.attempts.map(\.outcome), ["ready", "network", "confirmed"])
+        let commands = await script.operations
+        XCTAssertEqual(commands.filter { $0 == .confirmPairing }.count, 1)
+        rejoined.disconnect()
+        try await waitFor(rejoined) { rejoined.phase == .idle }
     }
 
     func testPairThenVerifyAndReconnectTenTimes() async throws {
         let script = CameraScript()
         let model = makeModel(script)
         try await approve(model)
+        model.connect()
         try await waitFor(model) { model.profile?.verified == true }
         guard case .ready(let info) = model.phase else { return XCTFail("Not connected") }
         XCTAssertEqual(info.firmware, "1.20")
@@ -208,6 +241,7 @@ final class ConnectionTests: XCTestCase {
         let script = CameraScript()
         let model = makeModel(script)
         try await approve(model)
+        model.connect()
         try await waitFor(model) { model.profile?.verified == true }
         model.disconnect()
         try await waitFor(model) { model.phase == .idle }
@@ -215,6 +249,7 @@ final class ConnectionTests: XCTestCase {
         await script.changeBody()
         model.connect()
         try await waitFor(model) { model.phase == .failed(.wrongBody) }
+        XCTAssertEqual(model.attempts.first?.stage, .identity)
         let commands = await script.operations
         XCTAssertEqual(commands.filter { $0 == .changeApplicationMode }.count, 1)
         XCTAssertEqual(body, model.profile?.body)
@@ -227,6 +262,7 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { model.phase == .approval("7351") }
         model.respond(false)
         try await waitFor(model) { model.phase == .failed(.rejected) }
+        XCTAssertEqual(model.attempts.first?.stage, .challenge)
         model.connect()
         try await waitFor(model) { model.phase == .approval("7351") }
         model.disconnect()
@@ -239,10 +275,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(model.profile)
     }
 
+    func testDialRefusalShowsStageWithoutRecordingAddress() async throws {
+        let store = UserDefaults(suiteName: UUID().uuidString)!
+        let model = ConnectionModel(defaults: store, camera: WiFiCamera { host, _ in
+            throw NativeCameraSessionError.connectionFailed("No PTP-IP service answered at \(host):15740.")
+        })
+        model.host = "192.168.7.1"
+        model.connect()
+        try await waitFor(model) { model.phase == .failed(.notListening) }
+        XCTAssertEqual(model.attempts.first?.stage, .handshake)
+        XCTAssertFalse(model.report.contains(model.host))
+        XCTAssertFalse(model.report.contains("No PTP-IP"))
+        let restored = ConnectionModel(defaults: store)
+        XCTAssertEqual(restored.attempts.first?.stage, .handshake)
+        XCTAssertEqual(restored.attempts.first?.outcome, "notListening")
+    }
+
     func testDropRecoveryAndBackgroundRespectManualDisconnect() async throws {
         let script = CameraScript()
         let model = makeModel(script)
         try await approve(model)
+        model.connect()
         try await waitFor(model) { model.profile?.verified == true }
         await script.loseConnection()
         try await waitFor(model) { model.attempts.first?.kind == .recovery }
@@ -266,5 +319,6 @@ final class ConnectionTests: XCTestCase {
         }
         XCTAssertEqual(LinkFailure.classify(NativeCameraSessionError.initFailed(.busy)), .busy)
         XCTAssertEqual(LinkFailure.classify(NativeCameraSessionError.localNetworkPermissionDenied), .permission)
+        XCTAssertEqual(LinkFailure.classify(NativeCameraSessionError.savedProfileRequired), .profileRequired)
     }
 }
