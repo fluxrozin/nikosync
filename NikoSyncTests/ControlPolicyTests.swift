@@ -2,15 +2,21 @@ import XCTest
 @testable import NikoSync
 
 final class ControlPolicyTests: XCTestCase {
-    func testNudgeOnlyAMissedAxisAndNeverCorrectFarOrPastSensorEdge() {
+    func testRetapCanRefineAnInBoxMissButDoesNotChaseTheBox() {
         let grid = FocusGrid(width: 6000, height: 4000, rotation: 0)
         let box = FocusGrid.Area(x: 3000, y: 2000, width: 200, height: 100)
-        XCTAssertNil(box.correction(for: .init(x: 3100, y: 1950), on: grid))
-        XCTAssertNil(box.correction(for: .init(x: 5000, y: 2000), on: grid))
-        XCTAssertEqual(box.correction(for: .init(x: 3170, y: 2025), on: grid), .init(x: 3270, y: 2025))
-        XCTAssertEqual(box.correction(for: .init(x: 3000, y: 1920), on: grid), .init(x: 3000, y: 1870))
+        let prior = FocusGrid.Point(x: 3060, y: 2010)
+        XCTAssertEqual(box.correction(for: prior, repeating: prior, on: grid), .init(x: 3120, y: 2010))
+        XCTAssertNil(box.correction(for: .init(x: 3150, y: 2010), repeating: prior, on: grid))
+        let centered = FocusGrid.Point(x: 3040, y: 1980)
+        XCTAssertNil(box.correction(for: centered, repeating: centered, on: grid))
+        let far = FocusGrid.Point(x: 5000, y: 2000)
+        XCTAssertNil(box.correction(for: far, repeating: far, on: grid))
+        let miss = FocusGrid.Point(x: 3170, y: 2025)
+        XCTAssertEqual(box.correction(for: miss, repeating: miss, on: grid), .init(x: 3270, y: 2025))
         let edge = FocusGrid.Area(x: 150, y: 2000, width: 200, height: 100)
-        XCTAssertNil(edge.correction(for: .init(x: 8, y: 2000), on: grid))
+        let corner = FocusGrid.Point(x: 8, y: 2000)
+        XCTAssertNil(edge.correction(for: corner, repeating: corner, on: grid))
     }
 
     func testHiddenControlsAllowAllFourVisibleCornersInFitAndFill() throws {

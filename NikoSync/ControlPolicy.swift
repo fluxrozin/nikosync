@@ -12,22 +12,24 @@ struct FocusGrid: Equatable {
         let y: UInt32
     }
 
-    // Only use the camera's actual, stable, single AF area as feedback.
-    // Work in camera units so that fill and phone rotation do not change
-    // how far we move. Never chase a distant box or adjust an in-box tap.
     struct Area: Equatable {
         let x, y, width, height: Int
 
-        func correction(for tap: Point, on grid: FocusGrid) -> Point? {
-            let targetX = Int(tap.x), targetY = Int(tap.y)
-            let dx = targetX - x, dy = targetY - y
+        // Only use a recent, stable observation for an intentional re-tap
+        // at the same spot. The ZR can snap to discrete positions. Do not
+        // extrapolate that residual to another part of the picture.
+        func correction(for tap: Point, repeating prior: Point, on grid: FocusGrid) -> Point? {
+            let dx = Int(prior.x) - x, dy = Int(prior.y) - y
             guard width > 1, height > 1, abs(dx) * 2 <= width * 3, abs(dy) * 2 <= height * 3,
-                  abs(dx) * 2 > width || abs(dy) * 2 > height else { return nil }
+                  abs(Int(tap.x) - Int(prior.x)) * 8 <= width,
+                  abs(Int(tap.y) - Int(prior.y)) * 8 <= height else { return nil }
             func adjust(_ delta: Int, _ extent: Int) -> Int {
-                abs(delta) * 2 <= extent ? 0 : delta.signum() * (extent / 2)
+                guard abs(delta) * 4 > extent else { return 0 }
+                return delta.signum() * min(abs(delta), extent / 2)
             }
-            let newX = targetX + adjust(dx, width), newY = targetY + adjust(dy, height)
-            guard (0..<grid.width).contains(newX), (0..<grid.height).contains(newY) else { return nil }
+            let newX = Int(tap.x) + adjust(dx, width), newY = Int(tap.y) + adjust(dy, height)
+            guard (0..<grid.width).contains(newX), (0..<grid.height).contains(newY),
+                  newX != Int(tap.x) || newY != Int(tap.y) else { return nil }
             return Point(x: UInt32(newX), y: UInt32(newY))
         }
     }
@@ -139,7 +141,7 @@ enum ControlPolicy {
 // Keep only codes and relative times. SDK error strings can contain endpoints.
 struct ControlTrail: Codable {
     enum Kind: String, Codable {
-        case event, eventClosed, eventNetwork, eventPacket, eventOther
+        case readerCancelled, event, eventClosed, eventNetwork, eventPacket, eventOther
         case commandClosed, commandNetwork, commandTimeout, commandPacket, commandOther
         case refused, busy, resumed, recordOn, recordOff, slow, control
     }

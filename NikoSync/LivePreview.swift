@@ -5,6 +5,20 @@ import ImageIO
 import OpenCineNikon
 import UIKit
 
+// Event counts are evidence, not a catalog. A pair can produce two
+// ObjectAdded events and CaptureComplete can fire per destination.
+struct CaptureSignals: Codable {
+    var polling = false
+    var additions = 0
+    var duplicates = 0
+    var missingHandle = 0
+    var completions = 0
+    var pushed = 0
+    var polled = 0
+    var firstMS: Int?
+    var lastMS: Int?
+}
+
 struct PreviewRun: Codable {
     enum Result: String, Codable {
         case interrupted, stopped, background, disconnected, startFailed, lost, thermal, memory, battery
@@ -106,7 +120,12 @@ final class LivePreview: ObservableObject {
     private(set) var picture: PreviewPicture?
     private var lastJPEG: Data?
     var redraw: (() -> Void)?
-    var onLinkLost: (() -> Void)?
+    var onLinkLost: ((PreviewLoss) -> Void)?
+    @Published private(set) var signals = CaptureSignals()
+    private var handles = Set<UInt32>()
+    private var idlePolling: Task<Void, Never>?
+    private var poll: Task<Void, Never>?
+    private var nextPoll = ContinuousClock.now
     var active: Bool { phase != .idle }
 
     let controls: CameraControls
@@ -140,17 +159,72 @@ final class LivePreview: ObservableObject {
         self.route = route
         controls.attach(session, transport, route)
         attached = true
+        handles.removeAll()
+        signals = CaptureSignals(polling: session.operationPolicy.supports(.getEventEx))
+        nextPoll = .now
+        guard signals.polling else { return }
+        idlePolling = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                if self?.active == false { self?.pollIfDue() }
+            }
+        }
     }
 
-    func detach(eventFailed: Bool) async {
+    func receive(_ event: PTPEvent, pushed: Bool) {
+        guard attached, let transport else { return }
+        if event.inferredRecordState != nil { controls.updateMovie() }
+        switch event.eventCode {
+        case .objectAdded:
+            if let handle = event.parameters.first, handle != 0, handle != UInt32.max {
+                if handles.insert(handle).inserted { signals.additions += 1 }
+                else { signals.duplicates += 1 }
+            } else { signals.missingHandle += 1 }
+        case .captureComplete: signals.completions += 1
+        default: return
+        }
+        if pushed { signals.pushed += 1 } else { signals.polled += 1 }
+        let ms = milliseconds(since: transport.connectedAt)
+        if signals.firstMS == nil { signals.firstMS = ms }
+        signals.lastMS = ms
+    }
+
+    // One queue reader for this link. During LV only schedule it at a
+    // frame boundary. Leave shutter, AF and movie commands first in line.
+    private func pollIfDue() {
+        guard attached, signals.polling, poll == nil, !controls.working,
+              phase == .idle || phase == .playing, ContinuousClock.now >= nextPoll,
+              let session, let transport else { return }
+        poll = Task {
+            defer { poll = nil }
+            guard !Task.isCancelled, !controls.working else { return }
+            let events = await session.pollDeviceEvents()
+            let lost = await transport.eventPollLostLink
+            let rtt = await transport.lastEventPollRTT ?? 0
+            guard !Task.isCancelled, attached else { return }
+            nextPoll = .now + .milliseconds(max(400, min(2000, rtt * 12)))
+            if lost {
+                onLinkLost?(.command)
+                return
+            }
+            for event in events { receive(event, pushed: false) }
+        }
+    }
+
+    func detach(loss: PreviewLoss?) async {
         attached = false
         controls.stopWork()
-        if eventFailed, let transport, !active {
-            controls.noteLoss(.event, trace: await transport.trace)
+        idlePolling?.cancel()
+        idlePolling = nil
+        poll?.cancel()
+        if let loss, let transport, !active {
+            controls.noteLoss(loss, trace: await transport.trace)
         }
-        if eventFailed { run?.loss = .event }
+        if let loss { run?.loss = loss }
         stop(.lost)
+        await poll?.value
         await cleanup?.value
+        handles.removeAll()
         await controls.drain()
         controls.detach()
         session = nil
@@ -191,7 +265,10 @@ final class LivePreview: ObservableObject {
             consume: { [weak self] frame, _ in
                 await self?.consume(frame) ?? false
             },
-            safePoint: { [weak self] _, _ in await self?.controls.safePoint() }, // ConnectionModel alone drains the event channel.
+            safePoint: { [weak self] _, _ in
+                await self?.controls.safePoint()
+                self?.pollIfDue()
+            },
             applied: { _ in }, resetCadence: {},
             health: { [weak self] health in
                 if self?.busy != health.bodyBusy { self?.busy = health.bodyBusy }
@@ -206,9 +283,10 @@ final class LivePreview: ObservableObject {
                 case .reconnect, .reconnectReady:
                     stop(.startFailed)
                 case .recover(let reason):
-                    run?.loss = PreviewLoss.classify(reason)
+                    let loss = PreviewLoss.classify(reason)
+                    run?.loss = loss
                     stop(.lost)
-                    onLinkLost?()
+                    onLinkLost?(loss)
                 }
             })
     }

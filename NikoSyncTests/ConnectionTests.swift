@@ -43,6 +43,12 @@ private actor CameraScript {
     }
     func previousFocusMissed() { completion = [0xA002] }
     var captureSorts: [UInt32] = []
+    var eventQueue: [Data] = []
+    var supportsQueue = false
+    func enqueue(_ bytes: [UInt8]) {
+        supportsQueue = true
+        eventQueue.append(Data(bytes))
+    }
     var mediaCapture = false
     func advertiseMediaCapture() { mediaCapture = true }
     func showSelectedSubject(rotation: PTPLiveViewRotation) {
@@ -109,6 +115,10 @@ private actor CameraScript {
             // Advertise pairing only on the wizard. Both setups offer app control.
             data = Data(repeating: 0, count: 11)
             data += wizard ? Data([2,0,0,0, 0x2B,0x95, 0x35,0x94]) : Data([1,0,0,0, 0x35,0x94])
+            if supportsQueue {
+                data[11] += 1
+                data += Data([0x1C,0x94])
+            }
             if mediaCapture {
                 data[11] += 1
                 data += Data([0x07,0x92])
@@ -119,6 +129,9 @@ private actor CameraScript {
                 data.append(text.data(using: .utf16LittleEndian)!)
                 data += Data([0,0])
             }
+        case .getEventEx:
+            XCTAssertTrue(supportsQueue)
+            data = eventQueue.isEmpty ? Data([0,0,0,0]) : eventQueue.removeFirst()
         case .getPairingInfo: data = Data("PIN 7351".utf8)
         case .getDevicePropValue: data = settings[key] ?? Data([80])
         case .setDevicePropValue:
@@ -571,9 +584,10 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(count, 4)
     }
 
-    private func previewFixture(mediaCapture: Bool = false) async throws -> (CameraScript, ConnectionModel) {
+    private func previewFixture(mediaCapture: Bool = false, events: Bool = false) async throws -> (CameraScript, ConnectionModel) {
         let script = CameraScript()
         if mediaCapture { await script.advertiseMediaCapture() }
+        if events { await script.enqueue([0,0,0,0]) }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 24), format: format)
@@ -734,13 +748,72 @@ final class ConnectionTests: XCTestCase {
         model.disconnect()
     }
 
-    func testCommandFailureLeavesClosedDiagnosticsAndDoesNotRedial() async throws {
+    func testWiFiTransitionRecordsOnlyRelativeTimeAndPresence() throws {
+        let watch = WiFiObservation()
+        let ap = CameraAP(address: "192.168.2.9", mask: "255.255.255.0", gateway: nil)
+        watch.observe(ap, at: 5)
+        watch.observe(ap, at: 10)
+        watch.observe(nil, at: 30)
+        watch.observe(ap, at: 45)
+        XCTAssertEqual(watch.sample.changes, 2)
+        XCTAssertEqual(watch.sample.lastChangeMS, 45)
+        XCTAssertEqual(watch.sample.hasLocalIPv4, true)
+        let data = try JSONEncoder().encode(watch.sample)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(ap.address))
+    }
+
+    func testNikonQueueWithoutLVCountsFilesAndDestinationsSeparately() async throws {
+        let script = CameraScript()
+        // Completion first, two objects and a duplicate.
+        await script.enqueue([4,0,0,0, 13,64,0,0, 2,64,1,0, 17,0,0,0,
+                              2,64,1,0, 18,0,0,0, 2,64,1,0, 17,0,0,0])
+        let model = makeModel(script)
+        try await approve(model)
+        let preview = model.preview
+        try await waitFor(model) { preview.signals.polled == 4 }
+        XCTAssertFalse(preview.active)
+        XCTAssertEqual(preview.signals.additions, 2)
+        XCTAssertEqual(preview.signals.duplicates, 1)
+        XCTAssertEqual(preview.signals.completions, 1)
+        preview.receive(PTPEvent(eventCode: 0x4002, parameters: [18]), pushed: true)
+        XCTAssertEqual(preview.signals.duplicates, 2)
+        XCTAssertEqual(preview.signals.pushed, 1)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        XCTAssertEqual(model.attempts.first?.signals?.additions, 2)
+        XCTAssertNotNil(model.attempts.first?.lastEventPollMS)
+        XCTAssertFalse(model.report.contains("handles"))
+        model.connect()
+        try await waitFor(model) { preview.attached }
+        XCTAssertEqual(preview.signals.additions, 0)
+        model.disconnect()
+    }
+
+    func testNikonQueueCrossesPreviewBoundariesWithoutResettingSession() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        let notification: [UInt8] = [1,0,0,0, 2,64,1,0, 7,0,0,0]
+        await script.enqueue(notification)
+        try await waitFor(model) { preview.signals.additions == 1 }
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        await script.enqueue(notification)
+        try await waitFor(model) { preview.signals.duplicates == 1 }
+        XCTAssertEqual(preview.signals.additions, 1)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testCommandFailureRecoversOnceWithoutReplayingLVOrControls() async throws {
         let (script, model) = try await previewFixture()
         let preview = model.preview
         preview.start()
         try await waitFor(model) { preview.picture != nil }
+        preview.controls.touchEnabled = true
         await script.breakFrame()
-        try await waitFor(model) { !preview.active && model.phase.canStart }
+        try await waitFor(model) { model.attempts.first?.kind == .recovery && preview.attached }
         let run = try XCTUnwrap(preview.history.first)
         XCTAssertEqual(run.loss, .command)
         XCTAssertTrue(run.trace?.entries.contains { $0.kind == .commandNetwork } == true)
@@ -748,7 +821,17 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(preview.controls.report.contains("private endpoint"))
         let ops = await script.operations
         XCTAssertFalse(ops.contains(.endLiveView))
-        XCTAssertEqual(ops.filter { $0 == .openSession }.count, 2)
+        XCTAssertEqual(ops.filter { $0 == .openSession }.count, 3)
+        XCTAssertEqual(ops.filter { $0 == .startLiveView }.count, 1)
+        XCTAssertFalse(preview.active)
+        XCTAssertFalse(preview.controls.touchEnabled)
+        XCTAssertEqual(preview.controls.mode, .tether)
+        XCTAssertEqual(model.attempts[1].sessionID, run.sessionID)
+        XCTAssertEqual(model.attempts[1].loss, .command)
+        XCTAssertNotEqual(model.attempts.first?.sessionID, run.sessionID)
+        await script.loseConnection()
+        try await waitFor(model) { model.phase == .failed(.dropped) }
+        XCTAssertEqual(model.attempts.filter { $0.kind == .recovery }.count, 1)
     }
 
     func testRemoteReleaseRequiresOptInSingleDriveAndDoesNotRepeat() async throws {
@@ -856,7 +939,7 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { !preview.active }
     }
 
-    func testHiddenLandscapeTapCorrectsStableMissOnceBeforeSingleDrive() async throws {
+    func testHiddenLandscapeTapDrivesImmediatelyAndRefinesOnlyOnRetap() async throws {
         let (script, model) = try await previewFixture()
         let preview = model.preview
         await script.configurePhoto(drive: 1)
@@ -873,6 +956,13 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(preview.controls.request(.focus, point: .init(x: 4200, y: 2000),
                                                displayed: grid, viewport: view, hiddenControls: true))
         try await waitFor(model) { preview.controls.history.first?.afOffset != nil }
+        let first = try XCTUnwrap(preview.controls.history.first)
+        XCTAssertNil(first.afCorrectionMS)
+        XCTAssertEqual(first.afOffset?.dxPt, -7)
+        XCTAssertTrue(preview.controls.request(.focus, point: .init(x: 4200, y: 2000),
+                                               displayed: grid, viewport: view, hiddenControls: true, afInputMS: 60))
+        try await waitFor(model) { preview.controls.history.first?.id != first.id &&
+            preview.controls.history.first?.afOffset != nil }
         let row = try XCTUnwrap(preview.controls.history.first)
         XCTAssertEqual(row.outcome, .moved)
         XCTAssertEqual(row.afTap?.hiddenControls, true)
@@ -885,7 +975,8 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(x, 4250)
         let ops = await script.operations
         XCTAssertEqual(ops.filter { $0 == .changeAfArea || $0 == .afDrive },
-                       [.changeAfArea, .changeAfArea, .afDrive])
+                       [.changeAfArea, .afDrive, .changeAfArea, .afDrive])
+        XCTAssertEqual(row.afInputMS, 60)
         model.disconnect()
         try await waitFor(model) { !preview.active }
     }

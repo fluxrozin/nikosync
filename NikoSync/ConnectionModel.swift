@@ -28,10 +28,18 @@ struct ConnectionAttempt: Identifiable, Codable {
     let approvalMS: Int
     let outcome: String
     let stage: LinkStage?
+    var sessionID: UUID?
+    var loss: PreviewLoss?
+    var endMS: Int?
+    var wifi: WiFiObservation.Sample?
+    var signals: CaptureSignals?
+    var lastEventPollMS: Int?
+    var lastEventPollRTT: Int?
 
     enum CodingKeys: String, CodingKey {
         case id = "run_id"
         case date, route, kind, elapsedMS, approvalMS, outcome, stage
+        case sessionID, loss, endMS, wifi, signals, lastEventPollMS, lastEventPollRTT
     }
 }
 
@@ -76,6 +84,8 @@ final class ConnectionModel: ObservableObject {
     private let network: CameraNetwork
     private var verifyRequested = false
     private var operation: Task<Void, Never>?
+    private var eventReader: Task<Void, Never>?
+    private var linkLoss: PreviewLoss?
     private var timer: Task<Void, Never>?
     private var approval: CheckedContinuation<Bool, Never>?
     private var approvalMS = 0
@@ -194,11 +204,11 @@ final class ConnectionModel: ObservableObject {
                 try Task.checkCancellation()
                 save(CameraProfile(host: address, route: route, body: body, verified: true))
                 timer?.cancel()
-                record(kind, route, date, began, "ready")
+                record(kind, route, date, began, "ready", sessionID: transport.sessionID)
                 preview.attach(session, transport: transport, route: route)
-                preview.onLinkLost = { [weak self] in self?.stop(.dropped) }
                 phase = .ready(snapshot)
-                await monitor(session, address: address, route: route, mayRecover: kind != .recovery)
+                await monitor(session, transport, address: address, route: route,
+                              mayRecover: kind != .recovery)
             }
         } catch {
             timer?.cancel()
@@ -274,21 +284,61 @@ final class ConnectionModel: ObservableObject {
     }
 
     // Drain the event socket so that the SDK can answer camera liveness probes.
-    // GetEventEx is reserved for the single capture-event owner in M0-5.
-    private func monitor(_ session: NativeCameraSession, address: String,
-                         route: WiFiRoute, mayRecover: Bool) async {
-        while !Task.isCancelled {
-            do {
-                let event = try await session.nextEvent()
-                if event.inferredRecordState != nil { preview.controls.updateMovie() }
-            }
-            catch NativeCameraSessionError.timeout { continue }
-            catch { break }
+    // LivePreview owns the separate GetEventEx queue for this connection.
+    private func monitor(_ session: NativeCameraSession, _ wire: IdentifiedTransport,
+                         address: String, route: WiFiRoute, mayRecover: Bool) async {
+        let readyAt = ContinuousClock.now
+        let wifi = WiFiObservation()
+        wifi.start(since: wire.connectedAt)
+        linkLoss = nil
+        // Interrupt only the blocking event read on a command failure. The
+        // connection owner must stay alive to drain the link and recover.
+        preview.onLinkLost = { [weak self] loss in
+            guard let self, linkLoss == nil, stopReason == nil else { return }
+            linkLoss = loss
+            eventReader?.cancel()
         }
+        let reader = Task {
+            while !Task.isCancelled {
+                do {
+                    let event = try await session.nextEvent()
+                    guard !Task.isCancelled else { return }
+                    preview.receive(event, pushed: true)
+                } catch NativeCameraSessionError.timeout { continue }
+                catch {
+                    if !Task.isCancelled { linkLoss = .event }
+                    return
+                }
+            }
+        }
+        eventReader = reader
+        await reader.value
+        eventReader = nil
+        preview.onLinkLost = nil
+        wifi.stop()
+        let stable = milliseconds(since: readyAt) >= 60_000
+        let endMS = milliseconds(since: wire.connectedAt)
+        let loss = linkLoss
         phase = .closing
-        await preview.detach(eventFailed: !Task.isCancelled)
+        await preview.detach(loss: loss)
+        let lastPoll = await wire.lastEventPollMS
+        let rtt = await wire.lastEventPollRTT
+        if let index = attempts.firstIndex(where: { $0.sessionID == wire.sessionID }) {
+            var row = attempts[index]
+            row.loss = loss
+            row.endMS = endMS
+            row.wifi = wifi.sample
+            row.signals = preview.signals
+            row.lastEventPollMS = lastPoll
+            row.lastEventPollRTT = rtt
+            attempts[index] = row
+            defaults.set(try? JSONEncoder().encode(attempts), forKey: "wifiAttempts")
+        }
         await shutdown(session)
-        if mayRecover && !Task.isCancelled && !background {
+        // Never retry a capture. Resume in Tether with LV off. A second
+        // immediate drop requires operator input to avoid a reconnect loop.
+        if loss != nil, !Task.isCancelled, !background,
+           mayRecover || stable {
             phase = .restarting
             do { try await Task.sleep(for: restartDelay) } catch { finish(.idle); return }
             if !Task.isCancelled {
@@ -296,7 +346,7 @@ final class ConnectionModel: ObservableObject {
                 return
             }
         }
-        finish(Task.isCancelled && stopReason != .dropped ? .idle : .failed(.dropped))
+        finish(Task.isCancelled ? .idle : .failed(.dropped))
     }
 
     private func shutdown(_ session: NativeCameraSession) async {
@@ -333,6 +383,7 @@ final class ConnectionModel: ObservableObject {
         preview.stop(background ? .background : .disconnected)
         timer?.cancel()
         operation.cancel()
+        eventReader?.cancel()
         respond(false)
     }
 
@@ -388,10 +439,11 @@ final class ConnectionModel: ObservableObject {
     }
 
     private func record(_ kind: ConnectionAttempt.Kind, _ route: WiFiRoute, _ date: Date,
-                        _ began: ContinuousClock.Instant, _ outcome: String, stage: LinkStage? = nil) {
+                        _ began: ContinuousClock.Instant, _ outcome: String, stage: LinkStage? = nil,
+                        sessionID: UUID? = nil) {
         let attempt = ConnectionAttempt(id: UUID(), date: date, route: route, kind: kind,
                                         elapsedMS: Self.elapsed(began), approvalMS: approvalMS, outcome: outcome,
-                                        stage: stage)
+                                        stage: stage, sessionID: sessionID)
         attempts = Array(([attempt] + attempts).prefix(100))
         defaults.set(try? JSONEncoder().encode(attempts), forKey: "wifiAttempts")
     }
@@ -405,8 +457,13 @@ final class ConnectionModel: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
-        return attempts.reversed().compactMap { attempt in
-            try? String(decoding: encoder.encode(attempt), as: UTF8.self)
+        return attempts.reversed().compactMap { stored in
+            var attempt = stored
+            if attempt.sessionID != nil, attempt.endMS == nil, preview.attached,
+               attempt.id == attempts.first?.id {
+                attempt.signals = preview.signals
+            }
+            return try? String(decoding: encoder.encode(attempt), as: UTF8.self)
         }.joined(separator: "\n")
     }
 }

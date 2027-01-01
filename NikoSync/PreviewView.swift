@@ -9,7 +9,12 @@ final class PreviewCanvas: UIView, UIGestureRecognizerDelegate {
     var fill = false { didSet { if oldValue != fill { setNeedsDisplay() } } }
     var hiddenControls = false
     var toggleControls: (() -> Void)?
-    private var touchStart: (view: FocusViewport, point: CGPoint)?
+    private var touchStart: (view: FocusViewport, point: CGPoint, began: ContinuousClock.Instant)?
+    var immediateAF = false {
+        didSet {
+            if immediateAF != oldValue { installGestures() }
+        }
+    }
     private var shown: FocusViewport?
     private var target: (view: FocusViewport, point: FocusGrid.Point)?
     private var clearTarget: Task<Void, Never>?
@@ -27,19 +32,25 @@ final class PreviewCanvas: UIView, UIGestureRecognizerDelegate {
     }
 
     func installGestures() {
+        touchStart = nil
+        for recognizer in gestureRecognizers ?? [] { removeGestureRecognizer(recognizer) }
         let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        let double = UITapGestureRecognizer(target: self, action: #selector(toggleBars))
-        double.numberOfTapsRequired = 2
+        let toggle = UITapGestureRecognizer(target: self, action: #selector(toggleBars))
         single.delegate = self
-        single.require(toFail: double)
+        if immediateAF {
+            toggle.numberOfTouchesRequired = 2
+        } else {
+            toggle.numberOfTapsRequired = 2
+            single.require(toFail: toggle)
+        }
         addGestureRecognizer(single)
-        addGestureRecognizer(double)
+        addGestureRecognizer(toggle)
     }
 
     // Freeze the touch-down position and layout before UIKit disambiguates
     // a single tap from the gesture that reveals the controls.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touchStart = shown.map { ($0, touch.location(in: self)) }
+        touchStart = shown.map { ($0, touch.location(in: self), .now) }
         return true
     }
 
@@ -55,7 +66,7 @@ final class PreviewCanvas: UIView, UIGestureRecognizerDelegate {
             if hiddenControls { toggleBars() }
             return
         }
-        guard let (view, location) = touchStart, shown == view,
+        guard let (view, location, down) = touchStart, shown == view,
               let point = view.point(location, bounds: bounds, fill: fill) else {
             controls.showFocusNotice("映像内の位置をもう一度タップしてください")
             return
@@ -69,13 +80,13 @@ final class PreviewCanvas: UIView, UIGestureRecognizerDelegate {
                 controls.showFocusNotice("表示が変わりました。もう一度タップしてください")
                 return
             }
-            self.focus(at: point, view: view, controls: controls)
+            self.focus(at: point, view: view, controls: controls, inputMS: milliseconds(since: down))
         }
     }
 
-    private func focus(at point: FocusGrid.Point, view: FocusViewport, controls: CameraControls) {
+    private func focus(at point: FocusGrid.Point, view: FocusViewport, controls: CameraControls, inputMS: Int) {
         if controls.request(.focus, point: point, displayed: view.grid, viewport: view,
-                            hiddenControls: hiddenControls) {
+                            hiddenControls: hiddenControls, afInputMS: inputMS) {
             target = (view, point)
             clearTarget?.cancel()
             clearTarget = Task { [weak self] in
@@ -153,6 +164,7 @@ private struct LiveSurface: UIViewRepresentable {
     let fill: Bool
     let showFocus: Bool
     let hiddenControls: Bool
+    let immediateAF: Bool
     let toggleControls: () -> Void
 
     func makeUIView(context: Context) -> PreviewCanvas {
@@ -168,6 +180,7 @@ private struct LiveSurface: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewCanvas, context: Context) {
         uiView.fill = fill
         uiView.showFocus = showFocus
+        uiView.immediateAF = immediateAF && showFocus
         uiView.hiddenControls = hiddenControls
         uiView.toggleControls = toggleControls
     }
@@ -204,6 +217,7 @@ struct PreviewView: View {
     @ObservedObject var controls: CameraControls
     @Environment(\.dismiss) private var dismiss
     @AppStorage("previewFill") private var fill = false
+    @AppStorage("immediateAF") private var immediateAF = false
     @State private var clean = false
 
     init(preview: LivePreview) {
@@ -217,7 +231,7 @@ struct PreviewView: View {
             if preview.active {
                 LiveSurface(preview: preview, fill: fill,
                             showFocus: controls.touchEnabled && controls.recording != true,
-                            hiddenControls: clean, toggleControls: toggleControls)
+                            hiddenControls: clean, immediateAF: immediateAF, toggleControls: toggleControls)
                 .ignoresSafeArea()
                 .accessibilityLabel("Nikon ZR のライブ映像")
                 .accessibilityAction(named: Text(clean ? "操作欄を表示" : "操作欄を隠す")) { toggleControls() }
@@ -254,6 +268,9 @@ struct PreviewView: View {
         }
         .statusBarHidden(preview.active && clean)
         .persistentSystemOverlays(preview.active && clean ? .hidden : .automatic)
+        .onChange(of: preview.attached) { _, attached in
+            if !attached { dismiss() }
+        }
         .onChange(of: preview.active) { _, _ in clean = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             preview.stop(.memory)
@@ -265,7 +282,7 @@ struct PreviewView: View {
         clean.toggle()
         if clean {
             controls.showFocusNotice(controls.touchEnabled && controls.recording != true
-                ? "タップで AF ・ ダブルタップで操作欄を表示" : "タップで操作欄を表示")
+                ? "タップで AF ・ " + revealGesture + "で操作欄を表示" : "タップで操作欄を表示")
         } else {
             controls.showFocusNotice(nil)
         }
@@ -329,7 +346,11 @@ struct PreviewView: View {
                         ForEach(TestMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                     }
                     .disabled(controls.working || controls.recording == true)
+                    if controls.mode == .remote {
+                        Toggle("即時タッチAF（操作欄は2本指タップ）", isOn: $immediateAF)
+                    }
                     Text(modeHint).font(.callout)
+                    CaptureSignalView(preview: preview)
                 } else {
                     Text("未接続の基準試験").font(.headline)
                 }
@@ -365,7 +386,7 @@ struct PreviewView: View {
                         Text("全体表示").tag(false)
                         Text("画面いっぱい").tag(true)
                     }
-                    Text("画面いっぱいでは映像の端を切り取ります。目のアイコンで操作欄を隠し、画面タップで戻ります。映像は保存しません。")
+                    Text("画面いっぱいでは映像の端を切り取ります。目のアイコンで操作欄を隠せます。映像は保存しません。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -386,10 +407,12 @@ struct PreviewView: View {
         }
     }
 
+    private var revealGesture: String { immediateAF ? "2本指タップ" : "ダブルタップ" }
+
     private var modeHint: String {
         switch controls.mode {
         case .tether: return "本体優先。まず映像を開始せずに本体操作を確認します。ライブビュー併用時は本体の操作が制限される場合があります。"
-        case .remote: return "タッチAFをオンにすると操作欄を隠しても映像をタップできます。ダブルタップで操作欄を切り替えます。黄丸はタップ位置、実線は ZR の主AF枠、白い破線は被写体枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
+        case .remote: return "タッチAFをオンにすると操作欄を隠しても映像をタップできます。\(revealGesture)で操作欄を切り替えます。黄丸はタップ位置、実線は ZR の主AF枠、白い破線は被写体枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
         case .monitor: return "本体操作と映像確認用です。アプリから撮影や AF を行いません。"
         }
     }

@@ -119,6 +119,7 @@ private extension ControlRecord {
                 if afTap.hiddenControls { parts.append("操作欄なし") }
             }
             if let ackMS { parts.append("位置受理 \(ackMS) ms") }
+            if let afInputMS, let afDriveMS { parts.append("指を置いてから駆動応答まで \(afInputMS + afDriveMS) ms") }
             if let afCorrectionMS { parts.append("位置補正 \(afCorrectionMS) ms") }
             if let afDriveMS { parts.append("駆動受理 \(afDriveMS) ms") }
             if afBoxCount == 0 { parts.append("枠なし") }

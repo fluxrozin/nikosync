@@ -70,6 +70,7 @@ struct ControlRecord: Identifiable, Codable {
     var afBeforeCorrection: FocusViewport.Offset?
     var afCorrectionMS: Int?
     var afCorrectionResponse: UInt16?
+    var afInputMS: Int?
     var afDriveStartMS: Int?
     var afBoxCount: Int?
     var afOffset: FocusViewport.Offset?
@@ -100,7 +101,9 @@ final class CameraControls: ObservableObject {
     @Published private(set) var history: [ControlRecord]
     @Published private(set) var historySaveFailed = false
     @Published private(set) var marker: BodyAction?
-    @Published var touchEnabled = false
+    @Published var touchEnabled = false {
+        didSet { if !touchEnabled { feedback = nil; pendingOffset = nil } }
+    }
     @Published private(set) var focusNotice: String?
     private var noticeTask: Task<Void, Never>?
     private let defaults: UserDefaults
@@ -117,6 +120,8 @@ final class CameraControls: ObservableObject {
     private var pollingFocus = false
     private var singleArea: FocusGrid.Area?
     private var stableFrames = 0
+    private var feedback: (target: FocusGrid.Point, view: FocusViewport, area: FocusGrid.Area,
+                           offset: FocusViewport.Offset, time: ContinuousClock.Instant)?
     private var boxCount: Int?
     private var accepting = true
     private var movieUpdate: Task<Void, Never>?
@@ -202,6 +207,7 @@ final class CameraControls: ObservableObject {
            let box = focus.boxes.first {
             area = FocusGrid.Area(x: box.centerX, y: box.centerY, width: box.width, height: box.height)
         }
+        if area != singleArea || grid != feedback?.view.grid { feedback = nil }
         stableFrames = area == singleArea ? stableFrames + 1 : 1
         singleArea = area
         if let request = pendingOffset { measureOffset(request, frame) }
@@ -225,8 +231,12 @@ final class CameraControls: ObservableObject {
         guard let index = history.firstIndex(where: { $0.id == request.row.id }) else { return }
         let box = viewport.box(x: primary.centerX, y: primary.centerY,
                                width: primary.width, height: primary.height)
-        history[index].afOffset = viewport.offset(from: point, to: box, sampleMS: elapsed,
-                                                  count: focus.boxes.count)
+        let offset = viewport.offset(from: point, to: box, sampleMS: elapsed, count: focus.boxes.count)
+        history[index].afOffset = offset
+        if request.row.afCorrectionMS == nil, request.row.selector == 0,
+           request.row.afMode == "AF-S", let singleArea, stableFrames >= 2 {
+            feedback = (point, viewport, singleArea, offset, .now)
+        }
         history[index].afBoxCount = focus.boxes.count
         persist()
     }
@@ -327,7 +337,7 @@ final class CameraControls: ObservableObject {
     @discardableResult
     func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil,
                  viewport: FocusViewport? = nil, hiddenControls: Bool = false,
-                 preserveFocus: Bool = false) -> Bool {
+                 afInputMS: Int? = nil, preserveFocus: Bool = false) -> Bool {
         guard accepting, session != nil, transport != nil,
               previewID == nil || lastFrame != nil,
               mode == .remote || action == .inspect else { return false }
@@ -354,6 +364,7 @@ final class CameraControls: ObservableObject {
         row.action = action
         if action == .focus, let point {
             showFocusNotice(nil)
+            row.afInputMS = afInputMS
             row.afTap = viewport?.describe(point, hiddenControls: hiddenControls)
         }
         if action == .release { row.preserveFocus = preserveFocus }
@@ -369,7 +380,7 @@ final class CameraControls: ObservableObject {
     // readiness polls, never replaying the activation (AF drive or shutter).
     func safePoint() async {
         guard accepting, !Task.isCancelled else { return }
-        // Keep consuming frames while the AF task measures camera feedback.
+        // Keep consuming frames while the AF commands are in flight.
         if placingFocus { return }
         if task != nil { await drain(); return }
         guard let check = settling, ContinuousClock.now >= check.nextPoll else { return }
@@ -449,29 +460,6 @@ final class CameraControls: ObservableObject {
             working = false
             updateMovie()
         }
-    }
-
-    // In landscape the same camera step spans more screen points. Only
-    // correct a small miss confirmed by two NEW frames before the AF drive.
-    private func correctedPosition(_ request: Request, previous: FocusGrid.Area,
-                                   row: inout ControlRecord) async throws -> FocusGrid.Point? {
-        guard let view = request.viewport, let target = request.point else { return nil }
-        stableFrames = 0
-        let deadline = ContinuousClock.now + .milliseconds(140)
-        while ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-            guard accepting, touchEnabled, recording != true, view.grid == grid,
-                  let area = singleArea, area.width == previous.width, area.height == previous.height
-            else { return nil }
-            guard stableFrames >= 2 else { continue }
-            guard let point = area.correction(for: target, on: view.grid) else { return nil }
-            guard area != previous else { continue } // possibly a prefetched frame
-            let box = view.box(x: area.x, y: area.y, width: area.width, height: area.height)
-            row.afBeforeCorrection = view.offset(from: target, to: box,
-                                                  sampleMS: milliseconds(since: request.began), count: 1)
-            return point
-        }
-        return nil
     }
 
     private func perform(_ request: Request, _ session: NativeCameraSession,
@@ -558,23 +546,19 @@ final class CameraControls: ObservableObject {
             try checkFresh()
             guard request.grid == grid, touchEnabled else { throw Outcome.blocked }
             // OpenCine converts magnified picture points to sensor coordinates.
-            let previous = singleArea
+            var target = p
+            if photo, mode == "AF-S", let prior = feedback, prior.view == request.viewport,
+               prior.area == singleArea, milliseconds(since: prior.time) < 6000,
+               let adjusted = prior.area.correction(for: p, repeating: prior.target, on: prior.view.grid) {
+                target = adjusted
+                row.afBeforeCorrection = prior.offset
+            }
+            feedback = nil
             row.commandStartMS = milliseconds(since: request.began)
-            try await session.changeAfArea(x: p.x, y: p.y)
+            try await session.changeAfArea(x: target.x, y: target.y)
             row.ackMS = milliseconds(since: request.began)
+            if target != p { row.afCorrectionMS = row.ackMS }
             if StillCapturePolicy.focusPointNeedsAutofocusDrive(focusMode: mode, photography: photo) {
-                if photo, mode == "AF-S", row.afTap?.landscape == true, let previous,
-                   let adjusted = try await correctedPosition(request, previous: previous, row: &row) {
-                    try checkFresh()
-                    do {
-                        try await session.changeAfArea(x: adjusted.x, y: adjusted.y)
-                        row.afCorrectionMS = milliseconds(since: request.began)
-                    } catch NativeCameraSessionError.operationRejected(.changeAfArea, let response) {
-                        // The original position was accepted. A refused fine
-                        // adjustment must not suppress the requested AF drive.
-                        row.afCorrectionResponse = response.rawValue
-                    }
-                }
                 try checkFresh()
                 guard request.grid == grid, touchEnabled, recording != true else { throw Outcome.blocked }
                 row.afDriveStartMS = milliseconds(since: request.began)

@@ -26,6 +26,7 @@ struct ConnectionView: View {
                             .bold().frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    CaptureSignalView(preview: model.preview)
                     details(info)
                     Button("切断", role: .destructive) { model.disconnect() }
                 } else if !model.phase.canStart && model.phase != .closing {
@@ -281,6 +282,9 @@ private struct HistoryView: View {
                 ForEach(model.attempts) { attempt in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(attempt.route.rawValue) · \(attempt.diagnostic)")
+                        if let loss = attempt.loss {
+                            Text(loss.label).foregroundStyle(.orange)
+                        }
                         Text("\(attempt.date.formatted()) · \(attempt.elapsedMS) ms")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -350,5 +354,21 @@ private extension LinkFailure {
         case .network: return "ZR の接続モード、IP、Wi-Fi とローカルネットワークの許可を確認してください。"
         case .cancelled: return "接続を取り消しました。"
         }
+    }
+}
+
+struct CaptureSignalView: View {
+    @ObservedObject var preview: LivePreview
+
+    var body: some View {
+        let events = preview.signals
+        VStack(alignment: .leading, spacing: 4) {
+            Text("撮影通知 · 今回の接続").font(.subheadline.bold())
+            Text("新規ID \(events.additions)　重複 \(events.duplicates)　完了通知 \(events.completions)")
+                .monospacedDigit()
+            Text(events.polling ? "RAW＋JPEG などで撮影枚数と異なります。カード照合前の値です。"
+                                : "GetEventEx 非対応。プッシュ通知のみ集計します。")
+                .foregroundStyle(.secondary)
+        }.font(.footnote)
     }
 }

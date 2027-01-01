@@ -130,6 +130,41 @@ private extension CameraAP {
     }
 }
 
+// An Internet-less AP may have an unsatisfied system path even while
+// camera traffic works. Observe the local interface, never gate on it.
+@MainActor
+final class WiFiObservation {
+    struct Sample: Codable {
+        var hasLocalIPv4: Bool?
+        var changes = 0
+        var lastChangeMS: Int?
+    }
+
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var previous: CameraAP?
+    private(set) var sample = Sample()
+
+    func start(since connected: ContinuousClock.Instant) {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let link = CameraAP.current(path)
+            let ms = milliseconds(since: connected)
+            Task { @MainActor in self?.observe(link, at: ms) }
+        }
+        monitor.start(queue: DispatchQueue(label: "NikoSync.Link"))
+    }
+
+    func observe(_ link: CameraAP?, at ms: Int) {
+        if sample.hasLocalIPv4 != nil, previous != link {
+            sample.changes += 1
+            sample.lastChangeMS = ms
+        }
+        previous = link
+        sample.hasLocalIPv4 = link != nil
+    }
+
+    func stop() { monitor.cancel() }
+}
+
 struct CameraInfo: Equatable {
     struct Card: Identifiable, Equatable {
         let id: UInt32
@@ -207,6 +242,7 @@ actor IdentifiedTransport: CameraTransport {
     private(set) var previewStarted = false
     private var recordingEvent = false
     private var recordingHeader = false
+    private var recordingQueue = false
     private var recordingKnown = false
     private var startedHere = false
     private var awaitingStart = false
@@ -215,6 +251,9 @@ actor IdentifiedTransport: CameraTransport {
     nonisolated let sessionID = UUID()
     private var clockMS: Int { milliseconds(since: connectedAt) }
     private(set) var lastImageMS: Int?
+    private(set) var eventPollLostLink = false
+    private(set) var lastEventPollMS: Int?
+    private(set) var lastEventPollRTT: Int?
     var movieState: Bool? { recording ? true : (recordingKnown ? false : nil) }
     var ownsMovie: Bool { startedHere && (recordingHeader || recordingEvent) }
 
@@ -236,7 +275,7 @@ actor IdentifiedTransport: CameraTransport {
         trace.note(kind, at: clockMS, code: operation?.rawValue)
     }
 
-    var recording: Bool { recordingEvent || recordingHeader || awaitingStart }
+    var recording: Bool { recordingEvent || recordingHeader || recordingQueue || awaitingStart }
     private var originals: [UInt32: Data] = [:]
     private(set) var applied: [UInt32: Data] = [:]
     private static let previewKeys: [PTPPropertyCode] = [.liveViewImageSize, .liveViewImageCompression]
@@ -277,9 +316,16 @@ actor IdentifiedTransport: CameraTransport {
             await observe(event.eventCode)
             return event
         } catch {
-            await failure(error, operation: nil)
+            // The SDK interrupts a cancelled event read with shutdown().
+            // Its resulting EOF is not a second camera-side failure.
+            if Task.isCancelled { await noteReaderCancellation() }
+            else { await failure(error, operation: nil) }
             throw error
         }
+    }
+
+    private func noteReaderCancellation() {
+        trace.note(.readerCancelled, at: clockMS)
     }
 
     private func observe(_ code: PTPEventCode) {
@@ -372,6 +418,9 @@ actor IdentifiedTransport: CameraTransport {
                     operationCode: op, transactionID: transactionID, parameters: parameters,
                     dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
             } catch {
+                if op == .getEventEx, !Task.isCancelled {
+                    eventPollLostLink = true
+                }
                 failure(error, operation: op)
                 throw error
             }
@@ -406,6 +455,18 @@ actor IdentifiedTransport: CameraTransport {
                 trace.note(.control, at: clockMS, code: op.rawValue, durationMS: duration)
             default: break
             }
+            if op == .getEventEx {
+                lastEventPollMS = clockMS
+                lastEventPollRTT = duration
+                // Apply recording protection before releasing the transaction.
+                for event in PTPNikonEventList.parse(Array(reply.data)) {
+                    // A queued completion may predate a newer frame or push.
+                    // Queue events can block writes but never grant ownership
+                    // or clear a recording guard supplied by another channel.
+                    trace.note(.event, at: clockMS, code: event.eventCode.rawValue)
+                    if let state = event.inferredRecordState { recordingQueue = state == .recording }
+                }
+            }
             if op == .startMovieRecInCard {
                 startedHere = true
                 awaitingStart = !recording
@@ -419,6 +480,7 @@ actor IdentifiedTransport: CameraTransport {
                         if !state { startedHere = false }
                     }
                     recordingKnown = true
+                    recordingQueue = false
                     recordingHeader = state
                     if state { awaitingStart = false }
                 }
