@@ -85,6 +85,7 @@ final class CameraControls: ObservableObject {
     @Published private(set) var ownsMovie = false
     @Published private(set) var working = false
     @Published private(set) var history: [ControlRecord]
+    @Published private(set) var historySaveFailed = false
     @Published private(set) var marker: BodyAction?
     @Published var touchEnabled = false
     private let defaults: UserDefaults
@@ -166,6 +167,15 @@ final class CameraControls: ObservableObject {
         ControlRecord(sessionID: transport?.sessionID, route: route, previewID: previewID,
                       mode: mode, ms: transport.map { milliseconds(since: $0.connectedAt) } ?? 0,
                       outcome: outcome)
+    }
+
+    // Keep the verdict visible after grading. An older pending row, especially
+    // one from another connection, must not replace the action just tested.
+    var currentBodyTrial: ControlRecord? {
+        history.first {
+            $0.body != nil && $0.sessionID == transport?.sessionID &&
+                $0.previewID == previewID && $0.mode == mode
+        }
     }
 
     func mark(_ action: BodyAction) {
@@ -395,10 +405,19 @@ final class CameraControls: ObservableObject {
         persist()
     }
 
-    private func persist() { defaults.set(try? JSONEncoder().encode(history), forKey: "controlHistory") }
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(history) else {
+            historySaveFailed = true
+            return
+        }
+        defaults.set(data, forKey: "controlHistory")
+        historySaveFailed = defaults.data(forKey: "controlHistory") != data
+    }
+
     func clear() {
         history = []
         marker = nil
+        historySaveFailed = false
         defaults.removeObject(forKey: "controlHistory")
     }
     var report: String {

@@ -3,11 +3,7 @@ import XCTest
 
 final class RotationTests: XCTestCase {
     @MainActor
-    func testControlScreenRotatesWithPhone() {
-        let app = XCUIApplication()
-        let phone = XCUIDevice.shared
-        phone.orientation = .portrait
-        defer { phone.orientation = .portrait }
+    private func openOfflineControls(_ app: XCUIApplication) {
         app.launch()
         let offline = app.buttons["offlineControls"]
         // SwiftUI List creates off-screen rows lazily. Scroll before
@@ -20,8 +16,40 @@ final class RotationTests: XCTestCase {
             return XCTFail("未接続の本体操作ボタンを表示できません")
         }
         offline.tap()
+        XCTAssertTrue(app.staticTexts["controlTitle"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testOfflineHalfPressConfirmsGradeAndRestoresItAfterRelaunch() {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        openOfflineControls(app)
+        app.buttons["bodyAction"].tap()
+        app.buttons["半押し"].tap()
+        XCTAssertTrue(app.staticTexts["bodyGradePending"].waitForExistence(timeout: 5))
+        app.buttons["gradeBodyAction"].tap()
+        app.buttons["操作可"].tap()
+        let saved = app.staticTexts["bodyGradeSaved"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(saved.label.contains("半押し"))
+        XCTAssertTrue(saved.label.contains("操作可"))
+        XCTAssertTrue(saved.label.contains("保存済み"))
+
+        app.terminate()
+        openOfflineControls(app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(saved.label.contains("半押し"))
+        XCTAssertTrue(saved.label.contains("操作可"))
+    }
+
+    @MainActor
+    func testControlScreenRotatesWithPhone() {
+        let app = XCUIApplication()
+        let phone = XCUIDevice.shared
+        phone.orientation = .portrait
+        defer { phone.orientation = .portrait }
+        openOfflineControls(app)
         let title = app.staticTexts["controlTitle"]
-        XCTAssertTrue(title.waitForExistence(timeout: 8))
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight, .portrait] {
             phone.orientation = orientation
             let end = Date().addingTimeInterval(8)

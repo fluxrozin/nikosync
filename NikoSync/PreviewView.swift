@@ -194,9 +194,20 @@ struct PreviewView: View {
                 } else {
                     Text("未接続の基準試験").font(.headline)
                 }
-                Text("「本体操作」で試す操作を選び、ZR で実行後に「判定」を記録します。切断後も操作履歴で判定できます。")
+                Text(preview.attached
+                     ? "「本体操作」で操作を選び、ZR で実行後に「判定」で結果を選ぶと自動保存されます。"
+                     : "「本体操作」で操作を選び、ZR で試してください。「判定」で結果を選ぶと自動保存されます。")
                     .font(.footnote).foregroundStyle(.secondary)
                 ControlBar(controls: controls, connected: preview.attached, live: false)
+                if !preview.attached {
+                    let count = controls.history.filter {
+                        $0.sessionID == nil && $0.body != nil && $0.outcome != .marked
+                    }.count
+                    Text("未接続の判定済み記録　\(count) 件")
+                        .font(.subheadline.monospacedDigit())
+                    Text("左上の「×」で戻ると「操作試験の記録」で履歴を確認・変更できます。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if preview.attached {
                     Divider()
                     Text("映像サイズ").font(.headline)

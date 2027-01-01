@@ -47,3 +47,48 @@ final class ReportFileTests: XCTestCase {
         other.remove()
     }
 }
+
+@MainActor
+final class BodyGradeTests: XCTestCase {
+    func testOfflineGradeReplacesPendingRowAndSurvivesReopening() throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let controls = CameraControls(defaults: store)
+        controls.mark(.half)
+        let trial = try XCTUnwrap(controls.currentBodyTrial)
+        XCTAssertEqual(trial.body, .half)
+        XCTAssertEqual(trial.outcome, .marked)
+        for result in [ControlRecord.Outcome.passed, .restricted, .unknown] {
+            controls.grade(trial.id, result)
+            XCTAssertNil(controls.marker)
+            XCTAssertEqual(controls.currentBodyTrial?.outcome, result)
+            let restored = CameraControls(defaults: store)
+            XCTAssertEqual(restored.history.count, 1)
+            XCTAssertEqual(restored.currentBodyTrial?.id, trial.id)
+            XCTAssertEqual(restored.currentBodyTrial?.outcome, result)
+            let exported = try JSONDecoder().decode(ControlRecord.self, from: Data(restored.report.utf8))
+            XCTAssertEqual(exported.body, .half)
+            XCTAssertEqual(exported.outcome, result)
+            XCTAssertNil(exported.sessionID)
+            XCTAssertNil(exported.previewID)
+        }
+    }
+
+    func testGradingLatestActionDoesNotBringBackAnOlderPendingAction() throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let controls = CameraControls(defaults: store)
+        controls.mark(.half)
+        controls.mark(.focus)
+        let latest = try XCTUnwrap(controls.currentBodyTrial)
+        controls.grade(latest.id, .passed)
+        XCTAssertEqual(controls.currentBodyTrial?.body, .focus)
+        XCTAssertEqual(controls.currentBodyTrial?.outcome, .passed)
+        XCTAssertEqual(controls.history.last?.outcome, .marked)
+        controls.clear()
+        XCTAssertNil(controls.currentBodyTrial)
+        XCTAssertTrue(CameraControls(defaults: store).history.isEmpty)
+    }
+}

@@ -18,8 +18,9 @@ struct ControlBar: View {
                         Label(controls.marker?.rawValue ?? "本体操作", systemImage: "camera")
                     }
                     .accessibilityIdentifier("bodyAction")
-                    if let trial = controls.history.first(where: { $0.body != nil && $0.outcome == .marked }) {
+                    if let trial = controls.currentBodyTrial, trial.outcome == .marked || !connected {
                         GradeMenu(row: trial, controls: controls)
+                            .accessibilityIdentifier("gradeBodyAction")
                     }
                     if connected {
                         Button("設定読出し") { controls.request(.inspect) }
@@ -43,6 +44,25 @@ struct ControlBar: View {
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
                 .disabled(controls.working)
+            }
+            if controls.historySaveFailed {
+                Label("操作記録を保存できませんでした。もう一度判定してください。", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            } else if let trial = controls.currentBodyTrial, let action = trial.body,
+                      !connected || controls.history.first?.id == trial.id {
+                if trial.outcome == .marked {
+                    Text("判定待ち　\(action.rawValue)")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("bodyGradePending")
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                        Text("保存済み　\(action.rawValue)・\(trial.outcome.rawValue)")
+                            .accessibilityIdentifier("bodyGradeSaved")
+                    }
+                    .font(live ? .caption.bold() : .callout.bold())
+                    .foregroundStyle(.mint)
+                }
             }
             if controls.working {
                 Text("カメラの応答待ち…").font(.caption)
@@ -75,7 +95,7 @@ private struct GradeMenu: View {
     let row: ControlRecord
     @ObservedObject var controls: CameraControls
     var body: some View {
-        Menu("判定・" + (row.body?.rawValue ?? "")) {
+        Menu(row.outcome == .marked ? "判定・" + (row.body?.rawValue ?? "") : "判定を変更") {
             ForEach([ControlRecord.Outcome.passed, .restricted, .unknown], id: \.self) { result in
                 Button(result.rawValue) { controls.grade(row.id, result) }
             }
@@ -105,6 +125,10 @@ struct ControlHistory: View {
     var body: some View {
         List {
             Section {
+                if controls.historySaveFailed {
+                    Label("操作記録を保存できませんでした。", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
                 if controls.history.isEmpty {
                     Text("本体操作を選ぶか、アプリから操作すると記録されます。")
                 } else {
