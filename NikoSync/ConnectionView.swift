@@ -234,7 +234,7 @@ private struct HistoryView: View {
             }
             if !model.attempts.isEmpty {
                 Section {
-                    ShareLink(item: model.report) { Label("匿名記録を共有（JSON Lines）", systemImage: "square.and.arrow.up") }
+                    ReportShareButton(kind: .wifi) { model.report }
                     Button("履歴を消去…", role: .destructive) { clear = true }
                 }
             }

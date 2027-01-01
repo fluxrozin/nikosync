@@ -204,9 +204,7 @@ struct PreviewHistory: View {
                 Text("ライブビューの停止後に結果を表示します。")
             } else {
                 Section {
-                    ShareLink(item: preview.report) {
-                        Label("匿名記録を共有（JSON Lines）", systemImage: "square.and.arrow.up")
-                    }
+                    ReportShareButton(kind: .liveView) { preview.report }
                     Button("履歴を消去…", role: .destructive) { confirm = true }
                 }
                 Section("直近20回・新しい順") {

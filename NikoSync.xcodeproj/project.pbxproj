@@ -13,6 +13,7 @@
 		1D6DBEB902BF4419B6154F25 /* PreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F7F2E2D206447448899F749 /* PreviewTests.swift */; };
 		26A084C62077F5718E8B1006 /* NikonAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15F37766843A56F087B308D /* NikonAdapter.swift */; };
 		2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */; };
+		B4706FC98C7142C38F06506B /* ReportFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21EE17B765C54948A3A5C317 /* ReportFile.swift */; };
 		5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342484DE115B46E59F7BC0AA /* PreviewMeter.swift */; };
 		EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */; };
 		2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AECE71754EA473D9E0D09FA /* PreviewView.swift */; };
@@ -44,6 +45,7 @@
 		83375D1D07603A9AD6577615 /* ConnectionModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionModel.swift; sourceTree = "<group>"; };
 		8C3282CC7EA432DDD456CF6F /* NikoSyncApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikoSyncApp.swift; sourceTree = "<group>"; };
 		9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
+		21EE17B765C54948A3A5C317 /* ReportFile.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportFile.swift; sourceTree = "<group>"; };
 		342484DE115B46E59F7BC0AA /* PreviewMeter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewMeter.swift; sourceTree = "<group>"; };
 		E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
 		2AECE71754EA473D9E0D09FA /* PreviewView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
@@ -93,6 +95,7 @@
 				0714FF36F8899DF1BF3BB7AF /* Assets.xcassets */,
 				83375D1D07603A9AD6577615 /* ConnectionModel.swift */,
 				9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */,
+				21EE17B765C54948A3A5C317 /* ReportFile.swift */,
 				342484DE115B46E59F7BC0AA /* PreviewMeter.swift */,
 				E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */,
 				2AECE71754EA473D9E0D09FA /* PreviewView.swift */,
@@ -253,6 +256,7 @@
 				26A084C62077F5718E8B1006 /* NikonAdapter.swift in Sources */,
 				48CD779EFB8C44FF46BAD960 /* ConnectionModel.swift in Sources */,
 				2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */,
+				B4706FC98C7142C38F06506B /* ReportFile.swift in Sources */,
 				5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */,
 				EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */,
 				2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */,
@@ -349,7 +353,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -428,7 +432,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -445,7 +449,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -462,7 +466,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
