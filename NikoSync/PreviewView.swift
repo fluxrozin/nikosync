@@ -9,6 +9,14 @@ final class PreviewCanvas: UIView {
     var fill = false { didSet { if oldValue != fill { setNeedsDisplay() } } }
     var reveal: (() -> Void)?
     private var shown: (CGRect, FocusGrid?)?
+    private var target: (grid: FocusGrid, point: FocusGrid.Point)?
+    var showFocus = false {
+        didSet {
+            guard oldValue != showFocus else { return }
+            if !showFocus { target = nil }
+            setNeedsDisplay()
+        }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -19,7 +27,10 @@ final class PreviewCanvas: UIView {
         guard let controls = preview?.controls, controls.touchEnabled else { reveal?(); return }
         guard let (rect, grid) = shown, let grid,
               let point = grid.point(gesture.location(in: self), in: rect) else { return }
-        controls.request(.focus, point: point, displayed: grid)
+        if controls.request(.focus, point: point, displayed: grid) {
+            target = (grid, point)
+            setNeedsDisplay()
+        }
     }
 
     override func draw(_ rect: CGRect) {
@@ -29,13 +40,53 @@ final class PreviewCanvas: UIView {
         let rect = PreviewLayout.rect(for: picture.image.size, in: bounds, fill: fill)
         shown = (rect, picture.grid)
         picture.image.draw(in: rect)
+        if showFocus, let grid = picture.grid, let focus = picture.focus {
+            drawFocus(focus, grid: grid, rect: rect)
+        }
         preview.didDraw(picture)
+    }
+
+    private func drawFocus(_ focus: PTPLiveViewFocusInfo, grid: FocusGrid, rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: rect)
+        func outline(_ path: UIBezierPath, color: UIColor) {
+            UIColor.black.withAlphaComponent(0.7).setStroke()
+            path.lineWidth = 4
+            path.stroke()
+            color.setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
+        if let target, target.grid == grid {
+            let p = grid.position(x: CGFloat(target.point.x), y: CGFloat(target.point.y), in: rect)
+            outline(UIBezierPath(ovalIn: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22)),
+                    color: .systemYellow)
+        } else {
+            target = nil
+        }
+        let index = focus.selectedBoxIndex ?? 0
+        guard focus.boxes.indices.contains(index) else { return }
+        let box = focus.boxes[index]
+        let x = CGFloat(box.centerX), y = CGFloat(box.centerY)
+        let w = CGFloat(box.width) / 2, h = CGFloat(box.height) / 2
+        let a = grid.position(x: x - w, y: y - h, in: rect)
+        let b = grid.position(x: x + w, y: y + h, in: rect)
+        let bounds = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+        let color: UIColor
+        if focus.focusDriving == true { color = .systemCyan }
+        else if focus.focusResult == .focused { color = .systemGreen }
+        else if focus.focusResult == .notFocused { color = .systemOrange }
+        else { color = .white }
+        outline(UIBezierPath(rect: bounds), color: color)
     }
 }
 
 private struct LiveSurface: UIViewRepresentable {
     let preview: LivePreview
     let fill: Bool
+    let showFocus: Bool
     let reveal: () -> Void
 
     func makeUIView(context: Context) -> PreviewCanvas {
@@ -50,6 +101,7 @@ private struct LiveSurface: UIViewRepresentable {
 
     func updateUIView(_ uiView: PreviewCanvas, context: Context) {
         uiView.fill = fill
+        uiView.showFocus = showFocus
         uiView.reveal = reveal
     }
 }
@@ -96,7 +148,8 @@ struct PreviewView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if preview.active {
-                LiveSurface(preview: preview, fill: fill) {
+                LiveSurface(preview: preview, fill: fill,
+                            showFocus: controls.touchEnabled && controls.recording != true) {
                     if clean { clean = false }
                 }
                 .ignoresSafeArea()
@@ -250,7 +303,7 @@ struct PreviewView: View {
     private var modeHint: String {
         switch controls.mode {
         case .tether: return "本体優先。まず映像を開始せずに本体操作を確認します。ライブビュー併用時は本体の操作が制限される場合があります。"
-        case .remote: return "アプリから操作します。ボタンは横にスクロールできます。単写・絞り試験は映像なしでも利用可能です。タッチAFは映像上のタップで作動します。"
+        case .remote: return "操作欄は横にスクロールできます。タッチAFをオンにすると黄丸がタップ位置、四角が ZR の AF 枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
         case .monitor: return "本体操作と映像確認用です。アプリから撮影や AF を行いません。"
         }
     }

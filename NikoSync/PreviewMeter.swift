@@ -13,6 +13,7 @@ struct PreviewSample: Codable {
     var firstDrawMS: Int?
     var maxRenderMS = 0
     var maxGapMS = 0
+    var maxGapEndMS: Int?
     var staleMS = 0
     var recoveries = 0
     var lastRecoveryMS: Int?
@@ -87,7 +88,10 @@ struct PreviewMeter {
         lastSequence = sequence
         if let lastDrawMS {
             let gap = time - lastDrawMS
-            values.maxGapMS = max(values.maxGapMS, gap)
+            if gap > values.maxGapMS {
+                values.maxGapMS = gap
+                values.maxGapEndMS = time
+            }
             if gap >= Self.stallMS {
                 values.recoveries += 1
                 values.lastRecoveryMS = gap
@@ -115,7 +119,10 @@ struct PreviewMeter {
         }
         if let lastDrawMS {
             let gap = time - lastDrawMS
-            result.maxGapMS = max(values.maxGapMS, gap)
+            if gap > values.maxGapMS {
+                result.maxGapMS = gap
+                result.maxGapEndMS = time
+            }
             result.staleMS = gap >= Self.stallMS ? gap : 0
         }
         return result

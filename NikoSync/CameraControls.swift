@@ -46,6 +46,7 @@ struct ControlRecord: Identifiable, Codable {
         case complete = "応答確認", blocked = "条件外", refused = "カメラが拒否", busy = "処理中"
         case interrupted = "中断", disconnected = "通信断", unconfirmed = "結果未確認"
         case restored = "復元確認", checkSetting = "本体の絞りを確認", moved = "AF位置を変更"
+        case outOfFocus = "AF駆動後に合焦せず"
     }
 
     var run_id = UUID()
@@ -61,6 +62,9 @@ struct ControlRecord: Identifiable, Codable {
     var loss: PreviewLoss?
     var outcome: Outcome
     var ackMS: Int?
+    var commandStartMS: Int?
+    var afDriveMS: Int?
+    var afMode: String?
     var elapsedMS: Int?
     var selector: UInt8?
     var drive: UInt16?
@@ -93,7 +97,7 @@ final class CameraControls: ObservableObject {
     private var session: NativeCameraSession?
     private var route: WiFiRoute?
     private var previewID: String?
-    private var pending: Request?
+    private var settling: Settlement?
     private var task: Task<Void, Never>?
     private var lastFrame: ContinuousClock.Instant?
     private var grid: FocusGrid?
@@ -106,6 +110,12 @@ final class CameraControls: ObservableObject {
         let point: FocusGrid.Point?
         let grid: FocusGrid?
         let began = ContinuousClock.now
+    }
+
+    private struct Settlement {
+        var request: Request
+        let started = ContinuousClock.now
+        var nextPoll = ContinuousClock.now
     }
 
     init(defaults: UserDefaults) {
@@ -142,13 +152,15 @@ final class CameraControls: ObservableObject {
         grid = nil
     }
 
-    func observeFrame(_ frame: PTPLiveViewFrame) {
+    func observeFrame(_ frame: PTPLiveViewFrame) -> FocusGrid? {
         lastFrame = .now
         grid = frame.focus.map {
             FocusGrid(width: $0.coordinateWidth, height: $0.coordinateHeight,
-                      rotation: Int(frame.rotation.displayDegreesClockwise))
+                      rotation: Int(frame.rotation.displayDegreesClockwise),
+                      originX: frame.zoomWindow?.originX ?? 0, originY: frame.zoomWindow?.originY ?? 0)
         }
         if let state = frame.isRecording, state != recording || (state && !ownsMovie) { updateMovie() }
+        return grid
     }
 
     func updateMovie() {
@@ -203,9 +215,12 @@ final class CameraControls: ObservableObject {
     func stopWork() {
         accepting = false
         touchEnabled = false
-        if let pending {
-            save(pending.row)
-            self.pending = nil
+        if let settling {
+            var row = settling.request.row
+            row.outcome = .interrupted
+            row.elapsedMS = milliseconds(since: settling.request.began)
+            save(row)
+            self.settling = nil
             working = false
         }
         task?.cancel()
@@ -232,42 +247,77 @@ final class CameraControls: ObservableObject {
         mode = .tether
     }
 
-    func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil) {
+    @discardableResult
+    func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil) -> Bool {
         guard accepting, !working, session != nil, transport != nil,
-              mode == .remote || action == .inspect else { return }
+              previewID == nil || lastFrame != nil,
+              mode == .remote || action == .inspect else { return false }
         if action == .focus {
-            guard touchEnabled, point != nil, displayed != nil, grid == displayed else { return }
+            guard previewID != nil, touchEnabled, point != nil, displayed != nil,
+                  grid == displayed, recording != true else { return false }
         }
         var row = record(.interrupted)
         row.action = action
         let request = Request(row: row, point: point, grid: grid)
         working = true
-        if previewID == nil {
-            launch(request)
-        } else {
-            pending = request
-        }
+        // Queue immediately behind any in-flight PTP/IP transaction, without
+        // waiting for JPEG decode and another prefetch to finish first.
+        launch(request)
+        return true
     }
 
-    // Run one user action between frames. Never replay an old tap on recovery.
+    // The SDK serializes wire transactions. Yield to the next picture between
+    // readiness polls, never replaying the activation (AF drive or shutter).
     func safePoint() async {
-        guard let pending else { return }
-        self.pending = nil
-        launch(pending)
+        guard accepting, !Task.isCancelled else { return }
+        if task != nil { await drain(); return }
+        guard let check = settling, ContinuousClock.now >= check.nextPoll else { return }
+        settling = nil
+        launch(check.request, checking: check)
         await drain()
     }
 
-    private func launch(_ request: Request) {
+    private func launch(_ request: Request, checking: Settlement? = nil) {
         guard let session, let transport else { working = false; return }
-        task = Task {
+        task = Task(priority: .userInitiated) {
             var row = request.row
+            defer { task = nil }
             do {
-                try await perform(request, session, transport, row: &row)
+                if var check = checking {
+                    try Task.checkCancellation()
+                    guard milliseconds(since: check.started) < 2000 else {
+                        throw ControlRecord.Outcome.unconfirmed
+                    }
+                    let state = try await session.pollStillReleaseReadiness()
+                    try Task.checkCancellation()
+                    switch state {
+                    case .inProgress, .openShutterInProgress:
+                        check.nextPoll = ContinuousClock.now + .milliseconds(40)
+                        settling = check
+                        return
+                    case .failed(let response):
+                        throw NativeCameraSessionError.operationRejected(.deviceReady, response)
+                    case .complete: break
+                    }
+                } else {
+                    try await perform(request, session, transport, row: &row)
+                    if row.previewID != nil && (row.action == .release || row.afDriveMS != nil) {
+                        try Task.checkCancellation()
+                        var activated = request
+                        activated.row = row
+                        settling = Settlement(request: activated)
+                        return
+                    }
+                }
             } catch let result as ControlRecord.Outcome {
                 row.outcome = result
-            } catch NativeCameraSessionError.operationRejected(_, let response) {
+            } catch NativeCameraSessionError.operationRejected(let op, let response) {
                 row.response = response.rawValue
-                row.outcome = response == .deviceBusy ? .busy : .refused
+                if op == .deviceReady && row.afDriveMS != nil && response == .outOfFocus {
+                    row.outcome = .outOfFocus
+                } else {
+                    row.outcome = response == .deviceBusy ? .busy : .refused
+                }
             } catch is CancellationError { row.outcome = .interrupted }
             catch { row.outcome = .unconfirmed }
             if row.requested != nil && row.outcome != .restored { row.outcome = .checkSetting }
@@ -275,7 +325,6 @@ final class CameraControls: ObservableObject {
             row.trace = await transport.trace
             save(row)
             working = false
-            task = nil
             updateMovie()
         }
     }
@@ -317,6 +366,7 @@ final class CameraControls: ObservableObject {
         if action == .movieStop {
             guard await wire.ownsMovie else { throw Outcome.blocked }
             try checkFresh()
+            row.commandStartMS = milliseconds(since: request.began)
             try await session.stopRecording()
             row.ackMS = milliseconds(since: request.began)
             row.outcome = .complete
@@ -346,9 +396,10 @@ final class CameraControls: ObservableObject {
         case .release:
             guard ControlPolicy.single(selector: row.selector, drive: row.drive, shutter: row.shutter)
             else { throw Outcome.blocked }
+            row.commandStartMS = milliseconds(since: request.began)
             try await session.initiateStillCapture()
             row.ackMS = milliseconds(since: request.began)
-            try await waitForCompletion()
+            if row.previewID == nil { try await waitForCompletion() }
         case .focus:
             guard let p = request.point, let lastFrame, milliseconds(since: lastFrame) < 1000,
                   request.grid == grid, touchEnabled else { throw Outcome.blocked }
@@ -356,13 +407,17 @@ final class CameraControls: ObservableObject {
             let mode = photo ? PTPCameraPropertyDecoders.stillFocusModeD061(value)
                              : PTPCameraPropertyDecoders.movieFocusMode(value)
             guard ["AF-S","AF-C","AF-A","AF-F"].contains(mode) else { throw Outcome.blocked }
+            row.afMode = mode
             try checkFresh()
+            guard request.grid == grid, touchEnabled else { throw Outcome.blocked }
+            // OpenCine converts magnified picture points to sensor coordinates.
+            row.commandStartMS = milliseconds(since: request.began)
             try await session.changeAfArea(x: p.x, y: p.y)
             row.ackMS = milliseconds(since: request.began)
             if StillCapturePolicy.focusPointNeedsAutofocusDrive(focusMode: mode, photography: photo) {
                 try checkFresh()
                 try await session.afDrive()
-                try await waitForCompletion()
+                row.afDriveMS = milliseconds(since: request.began)
             }
             row.outcome = .moved
             return
@@ -371,6 +426,7 @@ final class CameraControls: ObservableObject {
                   await wire.movieState == false,
                   try await read(.movieRecProhibitionCondition, bytes: 4) == 0 else { throw Outcome.blocked }
             try checkFresh()
+            row.commandStartMS = milliseconds(since: request.began)
             try await session.startRecording()
             row.ackMS = milliseconds(since: request.began)
         case .aperture:
@@ -385,6 +441,7 @@ final class CameraControls: ObservableObject {
             try checkFresh()
             row.requested = next
             let value = Data([UInt8(truncatingIfNeeded: next), UInt8(next >> 8)])
+            row.commandStartMS = milliseconds(since: request.began)
             try await session.writeCameraProperty(PTPCameraPropertyWrite(property: aperture, data: value))
             row.ackMS = milliseconds(since: request.began)
             row.readback = UInt16(try await read(aperture, bytes: 2))

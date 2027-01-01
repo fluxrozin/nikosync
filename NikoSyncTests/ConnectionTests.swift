@@ -10,6 +10,9 @@ private actor CameraScript {
     var guids: [Data] = []
     var drop = false
     var refuseFrame = false
+    var nextCompletion: [UInt16] = []
+    var completion: [UInt16] = []
+    func simulateCompletion(_ replies: [UInt16]) { nextCompletion = replies }
     var failFrame = false
     func busyFrame() { refuseFrame = true }
     func breakFrame() { failFrame = true }
@@ -31,6 +34,13 @@ private actor CameraScript {
     func enableAF() {
         frame.replaceSubrange(16..<20, with: [0x17, 0x70, 0x0F, 0xA0])
     }
+    var focusX: UInt32?
+    func magnify() {
+        // 3000 x 2000 centred at (3000, 2000) on a 6000 x 4000 sensor.
+        frame.replaceSubrange(20..<28, with: [0x0B,0xB8,0x07,0xD0,0x0B,0xB8,0x07,0xD0])
+        frame.replaceSubrange(48..<56, with: [0,100,0,80,0x0B,0xB8,0x07,0xD0])
+    }
+    func confirmFocus() { frame[42] = 2 }
     func configureMovie() {
         settings[PTPPropertyCode.liveViewSelector.rawValue] = Data([1])
         settings[PTPPropertyCode.movieRecProhibitionCondition.rawValue] = Data([0,0,0,0])
@@ -104,10 +114,20 @@ private actor CameraScript {
             data = frame
         case .getDevicePropDescEx:
             data = Data([7,0x50,4,0,1,0x90,1,0x90,1,2,2,0,0x90,1,0x30,2])
-        case .initiateCapture, .initiateCaptureRecInMedia, .changeAfArea, .afDrive: break
+        case .initiateCapture, .initiateCaptureRecInMedia, .afDrive:
+            completion = nextCompletion
+            nextCompletion = []
+        case .changeAfArea: focusX = key
+        case .deviceReady:
+            if !completion.isEmpty {
+                let code = completion.removeFirst()
+                let result = try PTPOperationResponse(payloadBytes: [UInt8(truncatingIfNeeded: code),
+                                                                     UInt8(code >> 8),1,0,0,0])
+                return PTPIPTransactionResult(operationResponse: result, data: Data())
+            }
         case .startMovieRecInCard: frame[828] = 1
         case .endMovieRec: frame[828] = 0
-        case .startLiveView, .deviceReady, .endLiveView: break
+        case .startLiveView, .endLiveView: break
         case .getStorageIDs: data = Data([1,0,0,0, 1,0,1,0])
         case .getStorageInfo:
             data = Data(repeating: 0, count: 22)
@@ -781,6 +801,76 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(preview.controls.history.first?.outcome, .moved)
         let ops = await script.operations
         XCTAssertEqual(ops.filter { $0 == .changeAfArea || $0 == .afDrive }, [.changeAfArea, .afDrive])
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
+    func testMagnifiedAFUsesWindowOnceAndUpdatesOverlayOnRepeatedJPEG() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        await script.magnify()
+        preview.controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        let grid = try XCTUnwrap(preview.picture?.grid)
+        XCTAssertEqual(grid.width, 3000)
+        XCTAssertEqual(grid.originX, 1500)
+        XCTAssertEqual(preview.picture?.focus?.boxes.first?.centerX, 1500)
+        preview.controls.touchEnabled = true
+        var old = grid
+        old.originX = 0
+        let point = FocusGrid.Point(x: 1500, y: 1000)
+        XCTAssertFalse(preview.controls.request(.focus, point: point, displayed: old))
+        XCTAssertTrue(preview.controls.request(.focus, point: point, displayed: grid))
+        try await waitFor(model) { !preview.controls.working }
+        let x = await script.focusX
+        XCTAssertEqual(x, 3000)
+        let sequence = preview.picture?.sequence
+        await script.confirmFocus()
+        try await waitFor(model) { preview.picture?.focus?.focusResult == .focused }
+        XCTAssertEqual(preview.picture?.sequence, sequence)
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
+    func testAFDriveMissAndReleaseBusyKeepFetchingFramesWithoutResending() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        let controls = preview.controls
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        controls.touchEnabled = true
+        for action in [CameraAction.focus, .release] {
+            let terminal: UInt16 = action == .focus ? 0xA002 : 0x2001
+            await script.simulateCompletion([0x2019, 0x2019, terminal])
+            controls.request(action, point: .init(x: 1500, y: 2000), displayed: preview.picture?.grid)
+            controls.request(.release)
+            try await waitFor(model) { !controls.working }
+            let row = try XCTUnwrap(controls.history.first)
+            XCTAssertEqual(row.action, action)
+            XCTAssertNotNil(row.ackMS)
+            if action == .focus {
+                XCTAssertEqual(row.outcome, .outOfFocus)
+                XCTAssertEqual(row.response, 0xA002)
+                XCTAssertNotNil(row.afDriveMS)
+            } else {
+                XCTAssertEqual(row.outcome, .complete)
+            }
+            let ops = await script.operations
+            let writes: [PTPOperationCode] = action == .focus ? [.afDrive] : [.initiateCapture, .initiateCaptureRecInMedia]
+            XCTAssertEqual(ops.filter { writes.contains($0) }.count, 1)
+            let start = try XCTUnwrap(ops.lastIndex(where: { writes.contains($0) }))
+            let polls = ops.indices.filter { $0 > start && ops[$0] == .deviceReady }
+            XCTAssertEqual(polls.count, 3)
+            for (a, b) in zip(polls, polls.dropFirst()) {
+                XCTAssertTrue(ops[a..<b].contains(.getLiveViewImageEx))
+            }
+        }
         model.disconnect()
         try await waitFor(model) { !preview.active }
     }

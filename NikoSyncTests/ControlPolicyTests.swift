@@ -2,6 +2,18 @@ import XCTest
 @testable import NikoSync
 
 final class ControlPolicyTests: XCTestCase {
+    func testCameraOverlayAndTapRoundTripThroughFillAndRotation() throws {
+        let image = CGRect(x: -50, y: 12, width: 380, height: 220)
+        for angle in [0, 90, -90, 180] {
+            let grid = FocusGrid(width: 6000, height: 4000, rotation: angle)
+            let tap = CGPoint(x: 45, y: 100)
+            let target = try XCTUnwrap(grid.point(tap, in: image))
+            let projected = grid.position(x: CGFloat(target.x), y: CGFloat(target.y), in: image)
+            XCTAssertEqual(projected.x, tap.x, accuracy: 0.1)
+            XCTAssertEqual(projected.y, tap.y, accuracy: 0.1)
+        }
+    }
+
     func testBorderlessFillCropsOnlyTheOutsideAndMapsVisiblePoints() throws {
         let box = CGRect(x: 0, y: 0, width: 200, height: 100)
         let square = CGSize(width: 100, height: 100)

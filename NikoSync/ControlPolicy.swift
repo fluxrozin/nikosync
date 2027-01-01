@@ -4,10 +4,25 @@ struct FocusGrid: Equatable {
     let width: Int
     let height: Int
     let rotation: Int
+    var originX = 0
+    var originY = 0
 
     struct Point: Equatable {
         let x: UInt32
         let y: UInt32
+    }
+
+    // Project both corners of a camera box through the same crop as the JPEG.
+    func position(x: CGFloat, y: CGFloat, in rect: CGRect) -> CGPoint {
+        let a = x / CGFloat(width), b = y / CGFloat(height)
+        let u: CGFloat, v: CGFloat
+        switch rotation {
+        case -90: (u, v) = (b, 1 - a)
+        case 90: (u, v) = (1 - b, a)
+        case 180: (u, v) = (1 - a, 1 - b)
+        default: (u, v) = (a, b)
+        }
+        return CGPoint(x: rect.minX + u * rect.width, y: rect.minY + v * rect.height)
     }
 
     // Undo the exact UIImage rotation after excluding the aspect-fit bars.

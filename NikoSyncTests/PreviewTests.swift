@@ -30,6 +30,8 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(recovered.recoveries, 1)
         XCTAssertEqual(recovered.lastRecoveryMS, 2_000)
         XCTAssertEqual(recovered.maxGapMS, 2_000)
+        XCTAssertEqual(recovered.maxGapEndMS, 3_500)
+        XCTAssertEqual(meter.sample(at: 7_000).maxGapEndMS, 7_000)
         XCTAssertEqual(recovered.staleMS, 0)
         XCTAssertEqual(meter.sample(at: 7_000).maxGapMS, 3_500)
     }

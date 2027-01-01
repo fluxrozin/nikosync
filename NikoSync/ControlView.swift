@@ -68,7 +68,7 @@ struct ControlBar: View {
                 Text("カメラの応答待ち…").font(.caption)
             } else if let row = controls.history.first, row.action != nil || row.loss != nil {
                 Text(row.summary).font(.caption.monospacedDigit()).lineLimit(live ? 1 : nil)
-                    .foregroundStyle(row.outcome == .complete || row.outcome == .restored ? Color.mint : .orange)
+                    .foregroundStyle([.complete, .restored, .moved].contains(row.outcome) ? Color.mint : .orange)
             }
         }
         .confirmationDialog(confirm?.rawValue ?? "操作の確認", isPresented: Binding(
@@ -106,6 +106,13 @@ private struct GradeMenu: View {
 private extension ControlRecord {
     var summary: String {
         var parts = [title, outcome.rawValue]
+        if action == .focus {
+            if let afMode { parts.append(afMode) }
+            if let ackMS { parts.append("位置受理 \(ackMS) ms") }
+            if let afDriveMS { parts.append("駆動受理 \(afDriveMS) ms") }
+            if let response { parts.append(String(format: "0x%04X", response)) }
+            return parts.joined(separator: " ・ ")
+        }
         if let selector { parts.append(selector == 0 ? "静止画" : selector == 1 ? "動画" : "モード不明") }
         if let drive { parts.append(drive == 1 ? "単写" : "ドライブ " + String(drive)) }
         if let shutter, shutter & 0xFFFF != 0 {

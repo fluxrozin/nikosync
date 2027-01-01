@@ -65,6 +65,7 @@ struct PreviewRun: Codable {
 struct PreviewPicture {
     let image: UIImage
     let grid: FocusGrid?
+    var focus: PTPLiveViewFocusInfo?
     let sequence: Int
     let receivedMS: Int
 }
@@ -219,18 +220,20 @@ final class LivePreview: ObservableObject {
 
     private func consume(_ frame: PTPLiveViewFrame) async -> Bool {
         guard runtime != nil else { return false }
-        controls.observeFrame(frame)
+        let grid = controls.observeFrame(frame)
         let received = elapsed
         let sequence = meter.receive(at: received)
         if frame.isRecording == true { run?.recordingSeen = true }
         // Count repeated wire deliveries, but a cached JPEG is not a new
         // drawing. Let OpenCine's watchdog decide whether to restart.
         let rotation = Int(frame.rotation.displayDegreesClockwise)
-        let grid = frame.focus.map {
-            FocusGrid(width: $0.coordinateWidth, height: $0.coordinateHeight, rotation: rotation)
-        }
         if run?.rotation == rotation, lastJPEG == frame.jpeg, picture?.grid == grid {
             run?.repeated += 1
+            // AF metadata can change while the JPEG stays the same.
+            if picture?.focus != frame.focus {
+                picture?.focus = frame.focus
+                if controls.touchEnabled { redraw?() }
+            }
             return true
         }
         let decoded = await JPEGDecoder.decode(frame.jpeg)
@@ -256,7 +259,7 @@ final class LivePreview: ObservableObject {
         run?.rotation = rotation
         lastJPEG = frame.jpeg
         picture = PreviewPicture(image: UIImage(cgImage: decoded, scale: 1, orientation: orientation),
-                                 grid: grid, sequence: sequence, receivedMS: received)
+                                 grid: grid, focus: frame.focus, sequence: sequence, receivedMS: received)
         if phase != .playing { phase = .playing }
         redraw?()
         return true
