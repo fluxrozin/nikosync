@@ -5,7 +5,7 @@ import UIKit
 /// Each share owns a private directory so two exports in the same second
 /// cannot overwrite one another, even if the visible names are identical.
 final class ReportFile: Identifiable {
-    enum Kind: String { case wifi = "WiFi", liveView = "LiveView" }
+    enum Kind: String { case wifi = "WiFi", liveView = "LiveView", controls = "Controls" }
 
     let url: URL
     private let directory: URL

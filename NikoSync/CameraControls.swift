@@ -1,0 +1,411 @@
+import Combine
+import Foundation
+import OpenCineNikon
+
+enum TestMode: String, Codable, CaseIterable {
+    case tether = "Tether", remote = "Remote", monitor = "Monitor"
+}
+
+enum BodyAction: String, Codable, CaseIterable {
+    case idle = "操作なし", half = "半押し", focus = "AF", shutter = "シャッター"
+    case dial = "ダイヤル", screen = "背面表示", playback = "再生", menu = "メニュー"
+    case movieStart = "録画開始", movieStop = "録画停止"
+}
+
+enum CameraAction: String, Codable {
+    case inspect = "設定読出し", release = "単写", focus = "タッチAF", aperture = "絞り変更と復元"
+    case movieStart = "録画開始", movieStop = "録画停止"
+}
+
+enum PreviewLoss: String, Codable {
+    case command, event, restartFailed, stalled, other
+
+    // Pinned NikonMonitorRuntime.PreviewEvent.recover has only a reason string.
+    // Never persist it. The typed transport trail is independent evidence.
+    static func classify(_ reason: String) -> Self {
+        if reason.hasPrefix("camera link lost (") { return .command }
+        if reason.hasPrefix("live view could not restart (") { return .restartFailed }
+        if reason == "live view stall escalation" { return .stalled }
+        return .other
+    }
+
+    var label: String {
+        switch self {
+        case .command: return "映像取得側の通信エラー"
+        case .event: return "イベント受信側の切断"
+        case .restartFailed: return "映像の再開に失敗"
+        case .stalled: return "映像の停止が継続"
+        case .other: return "映像の復旧要求"
+        }
+    }
+}
+
+struct ControlRecord: Identifiable, Codable {
+    enum Outcome: String, Codable, Error {
+        case marked = "操作前", passed = "操作可", restricted = "制限あり", unknown = "不明"
+        case complete = "応答確認", blocked = "条件外", refused = "カメラが拒否", busy = "処理中"
+        case interrupted = "中断", disconnected = "通信断", unconfirmed = "結果未確認"
+        case restored = "復元確認", checkSetting = "本体の絞りを確認", moved = "AF位置を変更"
+    }
+
+    var run_id = UUID()
+    var id: UUID { run_id }
+    var build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+    let sessionID: UUID?
+    let route: WiFiRoute?
+    let previewID: UUID?
+    let mode: TestMode
+    let ms: Int
+    var body: BodyAction?
+    var action: CameraAction?
+    var loss: PreviewLoss?
+    var outcome: Outcome
+    var ackMS: Int?
+    var elapsedMS: Int?
+    var selector: UInt8?
+    var drive: UInt16?
+    var shutter: UInt32?
+    var before: UInt16?
+    var requested: UInt16?
+    var readback: UInt16?
+    var after: UInt16?
+    var response: UInt16?
+    var trace: ControlTrail?
+    var title: String {
+        if let loss { return loss.label }
+        if let body { return "本体・" + body.rawValue }
+        return action?.rawValue ?? "接続"
+    }
+}
+
+@MainActor
+final class CameraControls: ObservableObject {
+    @Published private(set) var mode = TestMode.tether
+    @Published private(set) var recording: Bool?
+    @Published private(set) var ownsMovie = false
+    @Published private(set) var working = false
+    @Published private(set) var history: [ControlRecord]
+    @Published private(set) var marker: BodyAction?
+    @Published var touchEnabled = false
+    private let defaults: UserDefaults
+    private var transport: IdentifiedTransport?
+    private var session: NativeCameraSession?
+    private var route: WiFiRoute?
+    private var previewID: UUID?
+    private var pending: Request?
+    private var task: Task<Void, Never>?
+    private var lastFrame: ContinuousClock.Instant?
+    private var grid: FocusGrid?
+    private var accepting = true
+    private var movieUpdate: Task<Void, Never>?
+    private var markerID: UUID?
+
+    struct Request {
+        var row: ControlRecord
+        let point: FocusGrid.Point?
+        let grid: FocusGrid?
+        let began = ContinuousClock.now
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        history = defaults.data(forKey: "controlHistory").flatMap {
+            try? JSONDecoder().decode([ControlRecord].self, from: $0)
+        } ?? []
+    }
+
+    func attach(_ session: NativeCameraSession, _ transport: IdentifiedTransport, _ route: WiFiRoute) {
+        self.session = session
+        self.transport = transport
+        self.route = route
+        accepting = true
+        mode = .tether
+        marker = nil
+        recording = nil
+        ownsMovie = false
+        touchEnabled = false
+    }
+
+    func select(_ value: TestMode) {
+        guard !working, previewID == nil, recording != true else { return }
+        mode = value
+        touchEnabled = false
+        marker = nil
+    }
+
+    func beginPreview(_ id: UUID) {
+        previewID = id
+        marker = nil
+        touchEnabled = false
+        lastFrame = nil
+        grid = nil
+    }
+
+    func observeFrame(_ frame: PTPLiveViewFrame) {
+        lastFrame = .now
+        grid = frame.focus.map {
+            FocusGrid(width: $0.coordinateWidth, height: $0.coordinateHeight,
+                      rotation: Int(frame.rotation.displayDegreesClockwise))
+        }
+        if let state = frame.isRecording, state != recording || (state && !ownsMovie) { updateMovie() }
+    }
+
+    func updateMovie() {
+        guard let transport, movieUpdate == nil else { return }
+        movieUpdate = Task {
+            let state = await transport.movieState
+            let own = await transport.ownsMovie
+            guard self.transport === transport else { return }
+            if recording != state { recording = state }
+            if ownsMovie != own { ownsMovie = own }
+            movieUpdate = nil
+        }
+    }
+
+    private func record(_ outcome: ControlRecord.Outcome) -> ControlRecord {
+        ControlRecord(sessionID: transport?.sessionID, route: route, previewID: previewID,
+                      mode: mode, ms: transport.map { milliseconds(since: $0.connectedAt) } ?? 0,
+                      outcome: outcome)
+    }
+
+    func mark(_ action: BodyAction) {
+        var row = record(.marked)
+        row.body = action
+        marker = action
+        markerID = row.id
+        save(row)
+    }
+
+    func grade(_ id: UUID, _ result: ControlRecord.Outcome) {
+        guard let index = history.firstIndex(where: { $0.id == id && $0.body != nil }) else { return }
+        history[index].outcome = result
+        if id == markerID { marker = nil }
+        persist()
+    }
+
+    func noteLoss(_ loss: PreviewLoss, trace: ControlTrail) {
+        var row = record(.disconnected)
+        row.loss = loss
+        row.trace = trace
+        save(row)
+    }
+
+    func stopWork() {
+        accepting = false
+        touchEnabled = false
+        if let pending {
+            save(pending.row)
+            self.pending = nil
+            working = false
+        }
+        task?.cancel()
+    }
+
+    func drain() async { await task?.value }
+
+    func endPreview() {
+        previewID = nil
+        lastFrame = nil
+        marker = nil
+        accepting = true
+    }
+
+    func detach() {
+        movieUpdate?.cancel()
+        movieUpdate = nil
+        transport = nil
+        session = nil
+        route = nil
+        recording = nil
+        ownsMovie = false
+        marker = nil
+        mode = .tether
+    }
+
+    func request(_ action: CameraAction, point: FocusGrid.Point? = nil, displayed: FocusGrid? = nil) {
+        guard accepting, !working, session != nil, transport != nil,
+              mode == .remote || action == .inspect else { return }
+        if action == .focus {
+            guard touchEnabled, point != nil, displayed != nil, grid == displayed else { return }
+        }
+        var row = record(.interrupted)
+        row.action = action
+        let request = Request(row: row, point: point, grid: grid)
+        working = true
+        if previewID == nil {
+            launch(request)
+        } else {
+            pending = request
+        }
+    }
+
+    // Run one user action between frames. Never replay an old tap on recovery.
+    func safePoint() async {
+        guard let pending else { return }
+        self.pending = nil
+        launch(pending)
+        await drain()
+    }
+
+    private func launch(_ request: Request) {
+        guard let session, let transport else { working = false; return }
+        task = Task {
+            var row = request.row
+            do {
+                try await perform(request, session, transport, row: &row)
+            } catch let result as ControlRecord.Outcome {
+                row.outcome = result
+            } catch NativeCameraSessionError.operationRejected(_, let response) {
+                row.response = response.rawValue
+                row.outcome = response == .deviceBusy ? .busy : .refused
+            } catch is CancellationError { row.outcome = .interrupted }
+            catch { row.outcome = .unconfirmed }
+            if row.requested != nil && row.outcome != .restored { row.outcome = .checkSetting }
+            row.elapsedMS = milliseconds(since: request.began)
+            row.trace = await transport.trace
+            save(row)
+            working = false
+            task = nil
+            updateMovie()
+        }
+    }
+
+    private func perform(_ request: Request, _ session: NativeCameraSession,
+                         _ wire: IdentifiedTransport, row: inout ControlRecord) async throws {
+        typealias Outcome = ControlRecord.Outcome
+        guard let action = row.action else { throw Outcome.blocked }
+        func checkFresh() throws {
+            try Task.checkCancellation()
+            guard accepting, transport === wire, milliseconds(since: request.began) <= 2000 else {
+                throw Outcome.interrupted
+            }
+        }
+        func read(_ property: PTPPropertyCode, bytes: Int) async throws -> UInt32 {
+            try Task.checkCancellation()
+            let data = try await session.readCameraProperty(property)
+            guard data.count == bytes else { throw Outcome.blocked }
+            return data.reversed().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        }
+        func requireReady() async throws {
+            try Task.checkCancellation()
+            switch try await session.pollStillReleaseReadiness() {
+            case .complete: break
+            case .inProgress, .openShutterInProgress: throw Outcome.busy
+            case .failed(let response): throw NativeCameraSessionError.operationRejected(.deviceReady, response)
+            }
+        }
+        func waitForCompletion() async throws {
+            for _ in 0..<20 {
+                try await Task.sleep(for: .milliseconds(100))
+                do { try await requireReady(); return }
+                catch Outcome.busy { continue }
+            }
+            throw Outcome.unconfirmed
+        }
+
+        try checkFresh()
+        if action == .movieStop {
+            guard await wire.ownsMovie else { throw Outcome.blocked }
+            try checkFresh()
+            try await session.stopRecording()
+            row.ackMS = milliseconds(since: request.began)
+            row.outcome = .complete
+            return
+        }
+        guard !(await wire.recording) else { throw Outcome.blocked }
+        let selector = UInt8(try await read(.liveViewSelector, bytes: 1))
+        row.selector = selector
+        guard selector <= 1 else { throw Outcome.blocked }
+        let photo = selector == 0
+        let aperture: PTPPropertyCode = photo ? .fNumber : .movieFNumber
+        if action == .inspect || action == .release {
+            if photo {
+                row.drive = UInt16(try await read(.stillCaptureMode, bytes: 2))
+                row.shutter = try await read(.stillShutterSpeed, bytes: 4)
+            }
+            if action == .inspect {
+                row.before = UInt16(try await read(aperture, bytes: 2))
+                row.outcome = .complete
+                return
+            }
+        }
+        try await requireReady()
+        try checkFresh()
+        switch action {
+        case .inspect, .movieStop: return
+        case .release:
+            guard ControlPolicy.single(selector: row.selector, drive: row.drive, shutter: row.shutter)
+            else { throw Outcome.blocked }
+            try await session.initiateStillCapture()
+            row.ackMS = milliseconds(since: request.began)
+            try await waitForCompletion()
+        case .focus:
+            guard let p = request.point, let lastFrame, milliseconds(since: lastFrame) < 1000,
+                  request.grid == grid, touchEnabled else { throw Outcome.blocked }
+            let value = UInt8(try await read(photo ? .stillFocusMode : .movieFocusMode, bytes: 1))
+            let mode = photo ? PTPCameraPropertyDecoders.stillFocusModeD061(value)
+                             : PTPCameraPropertyDecoders.movieFocusMode(value)
+            guard ["AF-S","AF-C","AF-A","AF-F"].contains(mode) else { throw Outcome.blocked }
+            try checkFresh()
+            try await session.changeAfArea(x: p.x, y: p.y)
+            row.ackMS = milliseconds(since: request.began)
+            if StillCapturePolicy.focusPointNeedsAutofocusDrive(focusMode: mode, photography: photo) {
+                try checkFresh()
+                try await session.afDrive()
+                try await waitForCompletion()
+            }
+            row.outcome = .moved
+            return
+        case .movieStart:
+            guard !photo, previewID != nil, let lastFrame, milliseconds(since: lastFrame) < 1000,
+                  await wire.movieState == false,
+                  try await read(.movieRecProhibitionCondition, bytes: 4) == 0 else { throw Outcome.blocked }
+            try checkFresh()
+            try await session.startRecording()
+            row.ackMS = milliseconds(since: request.began)
+        case .aperture:
+            let observation = await session.observeCameraPropertyDescriptor(aperture, valueByteCount: 2)
+            guard let descriptor = observation.descriptor, descriptor.writable,
+                  case .enumeration(let values) = descriptor.form else { throw Outcome.blocked }
+            func scalar(_ bytes: [UInt8]) -> UInt16 { UInt16(bytes[0]) | UInt16(bytes[1]) << 8 }
+            let original = scalar(descriptor.currentValue)
+            row.before = original
+            guard let next = ControlPolicy.nextAperture(original, options: values.map(scalar)),
+                  try await read(aperture, bytes: 2) == original else { throw Outcome.blocked }
+            try checkFresh()
+            row.requested = next
+            let value = Data([UInt8(truncatingIfNeeded: next), UInt8(next >> 8)])
+            try await session.writeCameraProperty(PTPCameraPropertyWrite(property: aperture, data: value))
+            row.ackMS = milliseconds(since: request.began)
+            row.readback = UInt16(try await read(aperture, bytes: 2))
+            guard row.readback == next, try await read(.liveViewSelector, bytes: 1) == selector,
+                  try await read(aperture, bytes: 2) == next else { throw Outcome.checkSetting }
+            try Task.checkCancellation()
+            try await session.writeCameraProperty(PTPCameraPropertyWrite(
+                property: aperture, data: Data(descriptor.currentValue)))
+            row.after = UInt16(try await read(aperture, bytes: 2))
+            row.outcome = row.after == original ? .restored : .checkSetting
+            return
+        }
+        row.outcome = .complete
+    }
+
+    private func save(_ row: ControlRecord) {
+        history = Array(([row] + history).prefix(100))
+        persist()
+    }
+
+    private func persist() { defaults.set(try? JSONEncoder().encode(history), forKey: "controlHistory") }
+    func clear() {
+        history = []
+        marker = nil
+        defaults.removeObject(forKey: "controlHistory")
+    }
+    var report: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return history.reversed().compactMap {
+            try? String(decoding: encoder.encode($0), as: UTF8.self)
+        }.joined(separator: "\n")
+    }
+}

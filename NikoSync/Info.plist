@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>同じ Wi-Fi 上の Nikon ZR を検出し、登録・接続とライブビュー表示を行います。</string>
+    <string>同じ Wi-Fi 上の Nikon ZR を検出し、登録・接続、ライブビュー表示と撮影操作を行います。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_ptp._tcp</string>

@@ -6,34 +6,52 @@ import UIKit
 // retained. Count a frame after drawing, never on a timer or SwiftUI update.
 final class PreviewCanvas: UIView {
     weak var preview: LivePreview?
+    var fill = false { didSet { if oldValue != fill { setNeedsDisplay() } } }
+    var reveal: (() -> Void)?
+    private var shown: (CGRect, FocusGrid?)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        preview?.layout(landscape: bounds.width > bounds.height)
+    }
+
+    @objc func tapped(_ gesture: UITapGestureRecognizer) {
+        guard let controls = preview?.controls, controls.touchEnabled else { reveal?(); return }
+        guard let (rect, grid) = shown, let grid,
+              let point = grid.point(gesture.location(in: self), in: rect) else { return }
+        controls.request(.focus, point: point, displayed: grid)
+    }
 
     override func draw(_ rect: CGRect) {
         UIColor.black.setFill()
         UIRectFill(bounds)
         guard let preview, let picture = preview.picture, !bounds.isEmpty else { return }
-        let size = picture.image.size
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        let width = size.width * scale
-        let height = size.height * scale
-        picture.image.draw(in: CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
-                                      width: width, height: height))
+        let rect = PreviewLayout.rect(for: picture.image.size, in: bounds, fill: fill)
+        shown = (rect, picture.grid)
+        picture.image.draw(in: rect)
         preview.didDraw(picture)
     }
 }
 
 private struct LiveSurface: UIViewRepresentable {
     let preview: LivePreview
+    let fill: Bool
+    let reveal: () -> Void
 
     func makeUIView(context: Context) -> PreviewCanvas {
         let canvas = PreviewCanvas()
         canvas.contentMode = .redraw
         canvas.backgroundColor = .black
         canvas.preview = preview
+        canvas.addGestureRecognizer(UITapGestureRecognizer(target: canvas, action: #selector(PreviewCanvas.tapped(_:))))
         preview.redraw = { [weak canvas] in canvas?.setNeedsDisplay() }
         return canvas
     }
 
-    func updateUIView(_ uiView: PreviewCanvas, context: Context) {}
+    func updateUIView(_ uiView: PreviewCanvas, context: Context) {
+        uiView.fill = fill
+        uiView.reveal = reveal
+    }
 }
 
 private extension PreviewRun.Result {
@@ -64,84 +82,166 @@ private extension PreviewSample {
 
 struct PreviewView: View {
     @ObservedObject var preview: LivePreview
+    @ObservedObject var controls: CameraControls
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("previewFill") private var fill = false
+    @State private var clean = false
+
+    init(preview: LivePreview) {
+        self.preview = preview
+        controls = preview.controls
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button { preview.stop(); dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if preview.active {
+                LiveSurface(preview: preview, fill: fill) {
+                    if clean { clean = false }
                 }
-                .accessibilityLabel("ライブビューを閉じる")
-                Text("ライブビュー").font(.headline)
-                Spacer()
+                .ignoresSafeArea()
+                .accessibilityLabel("Nikon ZR のライブ映像")
+                if !clean {
+                    VStack(spacing: 0) {
+                        header
+                        Spacer()
+                        footer
+                    }
+                }
+                state.allowsHitTesting(false)
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    settings
+                }
+            }
+            if controls.recording == true {
+                Text(controls.ownsMovie ? "● REC" : "● 録画状態を本体で確認")
+                    .font(.caption.bold()).padding(6).background(.red, in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, clean ? 4 : 54)
+                    .allowsHitTesting(false)
+            }
+        }
+        .statusBarHidden(preview.active && clean)
+        .persistentSystemOverlays(preview.active && clean ? .hidden : .automatic)
+        .onChange(of: preview.active) { _, _ in clean = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            preview.stop(.memory)
+        }
+        .onDisappear { preview.stop() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Button { preview.stop(); dismiss() } label: {
+                Image(systemName: "xmark").frame(width: 40, height: 44)
+            }
+            .accessibilityLabel("ライブビューを閉じる")
+            if preview.active {
                 if let sample = preview.current?.sample {
                     Text(sample.duration).font(.headline.monospacedDigit())
                         .foregroundStyle(sample.elapsedMS - (sample.firstDrawMS ?? sample.elapsedMS) >= 900_000
                                          ? Color.mint : Color.primary)
                 }
-                if preview.active {
-                    Button("停止") { preview.stop() }
-                        .buttonStyle(.bordered).tint(.orange)
-                        .disabled(preview.phase == .stopping)
+                Spacer()
+                Button { fill.toggle() } label: {
+                    Image(systemName: fill ? "rectangle.compress.vertical" : "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(fill ? "全体表示に戻す" : "画面いっぱいに表示")
+                Button { controls.touchEnabled = false; clean = true } label: {
+                    Image(systemName: "eye.slash").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("操作欄を隠す。タップで戻る")
+                Button("停止") { preview.stop() }
+                    .buttonStyle(.bordered).tint(.orange)
+                    .disabled(preview.phase == .stopping || controls.working)
+            } else {
+                Text("ライブビューと操作試験").font(.headline)
+                    .accessibilityIdentifier("controlTitle")
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 8)
+        .background(.black.opacity(0.65))
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let run = preview.current {
+                Text(run.sample.rates + "   " + resolution(run))
+                    .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+                Text("\(controls.mode.rawValue) ・ 最長間隔 \(run.sample.maxGapMS) ms ・ \(fill ? "画面いっぱい" : "全体表示")")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ControlBar(controls: controls, connected: preview.attached, live: true)
+        }
+        .padding(10)
+        .background(.black.opacity(0.72))
+    }
+
+    private var settings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let run = preview.current { PreviewSummary(run: run) }
+                if preview.attached {
+                    Picker("試験モード", selection: Binding(get: { controls.mode }, set: controls.select)) {
+                        ForEach(TestMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                    }
+                    .disabled(controls.working || controls.recording == true)
+                    Text(modeHint).font(.callout)
+                } else {
+                    Text("未接続の基準試験").font(.headline)
+                }
+                Text("「本体操作」で試す操作を選び、ZR で実行後に「判定」を記録します。切断後も操作履歴で判定できます。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ControlBar(controls: controls, connected: preview.attached, live: false)
+                if preview.attached {
+                    Divider()
+                    Text("映像サイズ").font(.headline)
+                    Picker("映像サイズ", selection: $preview.size) {
+                        Text("小").tag(LiveViewStreamPreset.fast)
+                        Text("中").tag(LiveViewStreamPreset.balanced)
+                        Text("大").tag(LiveViewStreamPreset.quality)
+                    }
+                    Text("JPEG 圧縮").font(.headline)
+                    Picker("JPEG 圧縮", selection: $preview.compression) {
+                        Text("速度優先").tag(LiveViewQualityBias.latency)
+                        Text("標準").tag(LiveViewQualityBias.balanced)
+                        Text("画質優先").tag(LiveViewQualityBias.detail)
+                    }
+                    Picker("表示範囲", selection: $fill) {
+                        Text("全体表示").tag(false)
+                        Text("画面いっぱい").tag(true)
+                    }
+                    Text("画面いっぱいでは映像の端を切り取ります。目のアイコンで操作欄を隠し、画面タップで戻ります。映像は保存しません。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            if preview.active {
-                LiveSurface(preview: preview)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Nikon ZR のライブ映像")
-                    .overlay { state }
-                if let run = preview.current {
-                    ViewThatFits {
-                        HStack { Text(run.sample.rates); Spacer(); Text(resolution(run)) }
-                        VStack { Text(run.sample.rates); Text(resolution(run)) }
-                    }
-                    .font(.subheadline.monospacedDigit())
-                    Text("最長間隔 \(run.sample.maxGapMS) ms ・ 受信から描画 最長 \(run.sample.maxRenderMS) ms")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let run = preview.current {
-                            PreviewSummary(run: run)
-                        }
-                        Text("映像サイズ").font(.headline)
-                        Picker("映像サイズ", selection: $preview.size) {
-                            Text("小").tag(LiveViewStreamPreset.fast)
-                            Text("中").tag(LiveViewStreamPreset.balanced)
-                            Text("大").tag(LiveViewStreamPreset.quality)
-                        }
-                        Text("JPEG 圧縮").font(.headline)
-                        Picker("JPEG 圧縮", selection: $preview.compression) {
-                            Text("速度優先").tag(LiveViewQualityBias.latency)
-                            Text("標準").tag(LiveViewQualityBias.balanced)
-                            Text("画質優先").tag(LiveViewQualityBias.detail)
-                        }
-                        Text("表示用の設定を ZR に要求します。記録画質は変更しません。本体の操作に制限がかかる場合があります。")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Text("15分試験では映像が動き続けていることを確認し、終了時に「停止」を押してください。映像は保存しません。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.vertical)
-                }
+            .pickerStyle(.segmented)
+            .padding()
+        }
+        .safeAreaInset(edge: .bottom) {
+            if preview.attached {
                 Button { preview.start() } label: {
-                    Label(preview.attached ? "ライブビューを開始" : "ZR に接続してください", systemImage: "play.fill")
-                        .bold().frame(maxWidth: .infinity)
+                    Label("ライブビューを開始", systemImage: "play.fill").bold().frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(!preview.attached)
+                .padding(.horizontal).padding(.vertical, 6)
+                .background(.black)
+                .disabled(controls.working || controls.recording == true)
             }
         }
-        .padding(.horizontal)
-        .padding(.bottom, 8)
-        .background(Color.black.ignoresSafeArea())
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            preview.stop(.memory)
+    }
+
+    private var modeHint: String {
+        switch controls.mode {
+        case .tether: return "本体優先。まず映像を開始せずに本体操作を確認します。ライブビュー併用時は本体の操作が制限される場合があります。"
+        case .remote: return "アプリから操作します。ボタンは横にスクロールできます。単写・絞り試験は映像なしでも利用可能です。タッチAFは映像上のタップで作動します。"
+        case .monitor: return "本体操作と映像確認用です。アプリから撮影や AF を行いません。"
         }
-        .onDisappear { preview.stop() }
     }
 
     private func resolution(_ run: PreviewRun) -> String {
@@ -167,7 +267,10 @@ private struct PreviewSummary: View {
     let run: PreviewRun
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(run.result.title).font(.headline)
+            Text(run.loss?.label ?? run.result.title).font(.headline)
+            if let mode = run.mode {
+                Text(mode.rawValue + " ・ " + (run.bodyAction?.rawValue ?? "本体操作の指定なし"))
+            }
             if run.recordingAtStop {
                 Text("ZR が録画中のため、本体のライブビュー終了と設定の復元を見送りました。録画終了後に本体を確認してください。")
                     .foregroundStyle(.orange)

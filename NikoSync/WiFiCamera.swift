@@ -207,7 +207,36 @@ actor IdentifiedTransport: CameraTransport {
     private(set) var previewStarted = false
     private var recordingEvent = false
     private var recordingHeader = false
-    var recording: Bool { recordingEvent || recordingHeader }
+    private var recordingKnown = false
+    private var startedHere = false
+    private var awaitingStart = false
+    private(set) var trace = ControlTrail()
+    nonisolated let connectedAt = ContinuousClock.now
+    nonisolated let sessionID = UUID()
+    private var clockMS: Int { milliseconds(since: connectedAt) }
+    private(set) var lastImageMS: Int?
+    var movieState: Bool? { recording ? true : (recordingKnown ? false : nil) }
+    var ownsMovie: Bool { startedHere && (recordingHeader || recordingEvent) }
+
+    private func failure(_ error: Error, operation: PTPOperationCode?) {
+        let event = operation == nil
+        let kind: ControlTrail.Kind
+        switch error {
+        case is CancellationError: return
+        case NativeCameraSessionError.connectionClosed: kind = event ? .eventClosed : .commandClosed
+        case NativeCameraSessionError.timeout:
+            if event { return } // Idle event reads time out normally.
+            kind = .commandTimeout
+        case NativeCameraSessionError.connectionFailed, is POSIXError:
+            kind = event ? .eventNetwork : .commandNetwork
+        case NativeCameraSessionError.invalidPacketLength, NativeCameraSessionError.unexpectedPacket:
+            kind = event ? .eventPacket : .commandPacket
+        default: kind = event ? .eventOther : .commandOther
+        }
+        trace.note(kind, at: clockMS, code: operation?.rawValue)
+    }
+
+    var recording: Bool { recordingEvent || recordingHeader || awaitingStart }
     private var originals: [UInt32: Data] = [:]
     private(set) var applied: [UInt32: Data] = [:]
     private static let previewKeys: [PTPPropertyCode] = [.liveViewImageSize, .liveViewImageCompression]
@@ -243,17 +272,29 @@ actor IdentifiedTransport: CameraTransport {
 
     nonisolated func close() { base.close() }
     nonisolated func nextEvent() async throws -> PTPEvent {
-        let event = try await base.nextEvent()
-        await observe(event.eventCode)
-        return event
+        do {
+            let event = try await base.nextEvent()
+            await observe(event.eventCode)
+            return event
+        } catch {
+            await failure(error, operation: nil)
+            throw error
+        }
     }
 
     private func observe(_ code: PTPEventCode) {
+        trace.note(.event, at: clockMS, code: code.rawValue)
         switch code {
-        case .movieRecordStarted: recordingEvent = true
+        case .movieRecordStarted:
+            recordingEvent = true
+            recordingKnown = true
+            awaitingStart = false
         case .movieRecordComplete, .movieRecordInterrupted:
             recordingEvent = false
             recordingHeader = false
+            recordingKnown = true
+            startedHere = false
+            awaitingStart = false
         default: break
         }
     }
@@ -305,18 +346,79 @@ actor IdentifiedTransport: CameraTransport {
         }
         // Guard the wire too: OpenCine may request EndLiveView on a failed
         // first picture, and a final in-flight frame may report a new take.
-        if recording, op == .startLiveView || op == .endLiveView {
+        if recording || awaitingStart {
+            switch op {
+            case .startLiveView, .endLiveView, .setDevicePropValue, .initiateCapture,
+                 .initiateCaptureRecInMedia, .afDrive, .changeAfArea, .startMovieRecInCard:
+                throw NativeCameraSessionError.cameraRecording
+            default: break
+            }
+        }
+        if op == .endMovieRec && !ownsMovie { throw LinkFailure.rejected }
+        if op == .startMovieRecInCard && (!previewStarted || movieState != false) {
             throw NativeCameraSessionError.cameraRecording
         }
         guard op != .endLiveView || previewStarted else { throw LinkFailure.busy }
-        let reply = try await base.executeTransaction(
-            operationCode: op, transactionID: transactionID, parameters: parameters,
-            dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
+        let start = clockMS
+        var retries = 0
+        let reply: PTPIPTransactionResult
+        while true {
+            let result: PTPIPTransactionResult
+            do {
+                result = try await base.executeTransaction(
+                    operationCode: op, transactionID: transactionID, parameters: parameters,
+                    dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
+            } catch {
+                failure(error, operation: op)
+                throw error
+            }
+            let answer = result.operationResponse
+            // A busy reply is a completed transaction. Only retry a read on the
+            // established stream, with a fresh ID allocated by PTPIPTransport.
+            if op == .getLiveViewImageEx, transactionID == nil, previewStarted,
+               [.deviceBusy, .silentReleaseBusy, .movieFrameReleaseBusy].contains(answer.responseCode),
+               retries < 4, clockMS - start < 600 {
+                if retries == 0 { trace.note(.busy, at: clockMS, code: op.rawValue, response: answer.rawResponseCode) }
+                retries += 1
+                try await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            reply = result
+            break
+        }
         let response = reply.operationResponse.responseCode
+        let duration = clockMS - start
+        if response != .ok {
+            trace.note(.refused, at: clockMS, code: op.rawValue,
+                       response: reply.operationResponse.rawResponseCode, durationMS: duration)
+        } else if retries > 0 {
+            trace.note(.resumed, at: clockMS, code: op.rawValue, durationMS: duration)
+        } else if duration >= 750 {
+            trace.note(.slow, at: clockMS, code: op.rawValue, durationMS: duration)
+        }
         if response == .ok {
-            if op == .getLiveViewImageEx,
-               let state = PTPLiveViewObject.recordingState(from: reply.data) {
-                recordingHeader = state
+            switch op {
+            case .initiateCapture, .initiateCaptureRecInMedia, .afDrive, .changeAfArea,
+                 .startMovieRecInCard, .endMovieRec, .setDevicePropValue, .startLiveView, .endLiveView:
+                trace.note(.control, at: clockMS, code: op.rawValue, durationMS: duration)
+            default: break
+            }
+            if op == .startMovieRecInCard {
+                startedHere = true
+                awaitingStart = !recording
+            }
+            if op == .endMovieRec { startedHere = false }
+            if op == .getLiveViewImageEx {
+                lastImageMS = clockMS
+                if let state = PTPLiveViewObject.recordingState(from: reply.data) {
+                    if recordingHeader != state {
+                        trace.note(state ? .recordOn : .recordOff, at: clockMS)
+                        if !state { startedHere = false }
+                    }
+                    recordingKnown = true
+                    recordingHeader = state
+                    if state { awaitingStart = false }
+                }
             }
             if op == .startLiveView { previewStarted = true }
             if op == .endLiveView { previewStarted = false }

@@ -1,0 +1,54 @@
+import XCTest
+@testable import NikoSync
+
+final class ControlPolicyTests: XCTestCase {
+    func testBorderlessFillCropsOnlyTheOutsideAndMapsVisiblePoints() throws {
+        let box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let square = CGSize(width: 100, height: 100)
+        let fit = PreviewLayout.rect(for: square, in: box, fill: false)
+        let fill = PreviewLayout.rect(for: square, in: box, fill: true)
+        XCTAssertEqual(fit, CGRect(x: 50, y: 0, width: 100, height: 100))
+        XCTAssertEqual(fill, CGRect(x: 0, y: -50, width: 200, height: 200))
+        let grid = FocusGrid(width: 3000, height: 3000, rotation: 0)
+        XCTAssertEqual(grid.point(CGPoint(x: 100, y: 0), in: fill)?.y, 750)
+    }
+
+    func testRotatedTouchExcludesBarsAndMapsToCameraGrid() throws {
+        let grid = FocusGrid(width: 6000, height: 4000, rotation: -90)
+        let rect = CGRect(x: 50, y: 0, width: 200, height: 300)
+        XCTAssertNil(grid.point(CGPoint(x: 40, y: 90), in: rect))
+        XCTAssertNil(grid.point(CGPoint(x: 250, y: 90), in: rect))
+        let p = try XCTUnwrap(grid.point(CGPoint(x: 100, y: 60), in: rect))
+        XCTAssertEqual(p.x, 4800)
+        XCTAssertEqual(p.y, 1000)
+        let q = FocusGrid(width: 6000, height: 4000, rotation: 90)
+        XCTAssertEqual(q.point(CGPoint(x: 100, y: 60), in: rect)?.y, 3000)
+        let flip = FocusGrid(width: 6000, height: 4000, rotation: 180)
+        XCTAssertEqual(flip.point(CGPoint(x: 50, y: 0), in: rect)?.x, 5999)
+    }
+
+    func testSingleShotRejectsUnknownDriveMovieAndOpenShutter() {
+        XCTAssertTrue(ControlPolicy.single(selector: 0, drive: 1, shutter: 0x0001007D))
+        XCTAssertFalse(ControlPolicy.single(selector: 1, drive: 1, shutter: 0x0001007D))
+        XCTAssertFalse(ControlPolicy.single(selector: 0, drive: 2, shutter: 0x0001007D))
+        for shutter: UInt32? in [nil, 0, 0xFFFFFFFF, 0xFFFFFFFD, 0xFFFF_FFFE, 0x001E0001] {
+            XCTAssertFalse(ControlPolicy.single(selector: 0, drive: 1, shutter: shutter))
+        }
+    }
+
+    func testApertureProbeOnlyUsesAdjacentAdvertisedValue() {
+        XCTAssertEqual(ControlPolicy.nextAperture(400, options: [560, 280, 400, 450]), 450)
+        XCTAssertEqual(ControlPolicy.nextAperture(560, options: [560,400]), 400)
+        XCTAssertNil(ControlPolicy.nextAperture(500, options: [400,560]))
+        XCTAssertNil(ControlPolicy.nextAperture(400, options: [400,400]))
+    }
+
+    func testProbeTrailLimitsEventsAndKeepsLatestFailure() {
+        var trail = ControlTrail()
+        for i in 0..<200 { trail.note(.event, at: i, code: 0x4002) }
+        trail.note(.commandClosed, at: 200, code: 0x9428)
+        XCTAssertLessThanOrEqual(trail.entries.count, 32)
+        XCTAssertEqual(trail.entries.last?.kind, .commandClosed)
+        XCTAssertEqual(trail.entries.last?.ms, 200)
+    }
+}

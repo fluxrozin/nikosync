@@ -9,6 +9,7 @@ on:
       - 'NikoSync.xcodeproj/**'
       - 'NikoSync/**'
       - 'NikoSyncTests/**'
+      - 'NikoSyncUITests/**'
       - 'scripts/ios.sh'
       - 'scripts/verify_ipa.py'
 

@@ -12,18 +12,24 @@
 		175BA6BEBA9F34731B20CAC9 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */; };
 		1D6DBEB902BF4419B6154F25 /* PreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F7F2E2D206447448899F749 /* PreviewTests.swift */; };
 		26A084C62077F5718E8B1006 /* NikonAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15F37766843A56F087B308D /* NikonAdapter.swift */; };
-		2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */; };
-		B4706FC98C7142C38F06506B /* ReportFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21EE17B765C54948A3A5C317 /* ReportFile.swift */; };
-		5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342484DE115B46E59F7BC0AA /* PreviewMeter.swift */; };
-		EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */; };
 		2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AECE71754EA473D9E0D09FA /* PreviewView.swift */; };
+		2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */; };
+		33E6D7DF6449A9C26AB0E767 /* ControlPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D4128C5FA30D8553D6A9A8 /* ControlPolicy.swift */; };
 		36FDE8336D1558A6BE55B4A6 /* NikoSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */; };
 		47B5858070037B96BC10470A /* WiFiCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96AD6BB959F9681019859D5 /* WiFiCamera.swift */; };
 		48CD779EFB8C44FF46BAD960 /* ConnectionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83375D1D07603A9AD6577615 /* ConnectionModel.swift */; };
+		51BEA2979B574CD3DD53EE77 /* ControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D0704880CE2DE2B709E3C76 /* ControlView.swift */; };
 		5B8C1AE65AA4D16F767B2FFE /* OpenCineNikon in Frameworks */ = {isa = PBXBuildFile; productRef = 7E92656F838B4198FFEB64E0 /* OpenCineNikon */; };
+		5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342484DE115B46E59F7BC0AA /* PreviewMeter.swift */; };
 		7024F21447F7365CB324EC00 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0714FF36F8899DF1BF3BB7AF /* Assets.xcassets */; };
 		85BE06A59F9276F14B3B4F3F /* ThirdPartyNotices in Resources */ = {isa = PBXBuildFile; fileRef = E483C954D5C4CECF5A641C2B /* ThirdPartyNotices */; };
+		891A4539C4D59B5EBF726D7B /* CameraControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 235A5A62A3C8BED51D362297 /* CameraControls.swift */; };
+		8EA4AA3BE9E5BEBCF814FDB3 /* ControlPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 360E433BBB4E1B6C50D992D7 /* ControlPolicyTests.swift */; };
+		9DEEDDAC4E4D88F52E9A0F35 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 063BEF5D5C038AC29310D7D9 /* Foundation.framework */; };
+		B4706FC98C7142C38F06506B /* ReportFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21EE17B765C54948A3A5C317 /* ReportFile.swift */; };
 		D9AA6176EE965DEDA8D90DBB /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E87340D46388B904C602B72B /* Foundation.framework */; };
+		EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */; };
+		FA9829724672F8E8E433108A /* RotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7BE446D48734A4D8A9042F /* RotationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -34,30 +40,52 @@
 			remoteGlobalIDString = 421EE7EBFABFCF5B225770EE;
 			remoteInfo = NikoSync;
 		};
+		EF838977BEBF147271DBED21 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7BE4FEB81BC2B5C2BD298E44 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 421EE7EBFABFCF5B225770EE;
+			remoteInfo = NikoSync;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		063BEF5D5C038AC29310D7D9 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		0714FF36F8899DF1BF3BB7AF /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikoSyncTests.swift; sourceTree = "<group>"; };
 		13FDE93CED969EC62563A4DF /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		21EE17B765C54948A3A5C317 /* ReportFile.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportFile.swift; sourceTree = "<group>"; };
+		22EF04B4189772511A4D09FE /* NikoSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NikoSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		235A5A62A3C8BED51D362297 /* CameraControls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CameraControls.swift; sourceTree = "<group>"; };
+		2AECE71754EA473D9E0D09FA /* PreviewView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
+		342484DE115B46E59F7BC0AA /* PreviewMeter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewMeter.swift; sourceTree = "<group>"; };
+		360E433BBB4E1B6C50D992D7 /* ControlPolicyTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ControlPolicyTests.swift; sourceTree = "<group>"; };
+		4D7BE446D48734A4D8A9042F /* RotationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RotationTests.swift; sourceTree = "<group>"; };
 		5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionTests.swift; sourceTree = "<group>"; };
-		8F7F2E2D206447448899F749 /* PreviewTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewTests.swift; sourceTree = "<group>"; };
+		5D0704880CE2DE2B709E3C76 /* ControlView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ControlView.swift; sourceTree = "<group>"; };
 		83375D1D07603A9AD6577615 /* ConnectionModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionModel.swift; sourceTree = "<group>"; };
 		8C3282CC7EA432DDD456CF6F /* NikoSyncApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikoSyncApp.swift; sourceTree = "<group>"; };
+		8F7F2E2D206447448899F749 /* PreviewTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewTests.swift; sourceTree = "<group>"; };
 		9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
-		21EE17B765C54948A3A5C317 /* ReportFile.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportFile.swift; sourceTree = "<group>"; };
-		342484DE115B46E59F7BC0AA /* PreviewMeter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewMeter.swift; sourceTree = "<group>"; };
-		E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
-		2AECE71754EA473D9E0D09FA /* PreviewView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
 		B15F37766843A56F087B308D /* NikonAdapter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikonAdapter.swift; sourceTree = "<group>"; };
+		B7D4128C5FA30D8553D6A9A8 /* ControlPolicy.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ControlPolicy.swift; sourceTree = "<group>"; };
 		B96AD6BB959F9681019859D5 /* WiFiCamera.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiCamera.swift; sourceTree = "<group>"; };
 		DD61E1447121792B126748C7 /* NikoSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NikoSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
 		E483C954D5C4CECF5A641C2B /* ThirdPartyNotices */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder; path = ThirdPartyNotices; sourceTree = "<group>"; };
 		E87340D46388B904C602B72B /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		F100B4FBBB6E0789D66937D7 /* NikoSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NikoSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		64BFC42B2B951744D908D089 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9DEEDDAC4E4D88F52E9A0F35 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		873593DE8EEEDFAFDAB372FE /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -82,8 +110,18 @@
 			isa = PBXGroup;
 			children = (
 				E87340D46388B904C602B72B /* Foundation.framework */,
+				063BEF5D5C038AC29310D7D9 /* Foundation.framework */,
 			);
 			name = iOS;
+			sourceTree = "<group>";
+		};
+		38E28FD921F80685820E4831 /* NikoSyncUITests */ = {
+			isa = PBXGroup;
+			children = (
+				4D7BE446D48734A4D8A9042F /* RotationTests.swift */,
+			);
+			name = NikoSyncUITests;
+			path = NikoSyncUITests;
 			sourceTree = "<group>";
 		};
 		4D25DE28A4C6B307EEE8DA97 /* NikoSync */ = {
@@ -101,6 +139,9 @@
 				2AECE71754EA473D9E0D09FA /* PreviewView.swift */,
 				B96AD6BB959F9681019859D5 /* WiFiCamera.swift */,
 				13FDE93CED969EC62563A4DF /* Info.plist */,
+				235A5A62A3C8BED51D362297 /* CameraControls.swift */,
+				B7D4128C5FA30D8553D6A9A8 /* ControlPolicy.swift */,
+				5D0704880CE2DE2B709E3C76 /* ControlView.swift */,
 			);
 			name = NikoSync;
 			path = NikoSync;
@@ -111,6 +152,7 @@
 			children = (
 				DD61E1447121792B126748C7 /* NikoSync.app */,
 				F100B4FBBB6E0789D66937D7 /* NikoSyncTests.xctest */,
+				22EF04B4189772511A4D09FE /* NikoSyncUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -129,6 +171,7 @@
 				0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */,
 				5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */,
 				8F7F2E2D206447448899F749 /* PreviewTests.swift */,
+				360E433BBB4E1B6C50D992D7 /* ControlPolicyTests.swift */,
 			);
 			name = NikoSyncTests;
 			path = NikoSyncTests;
@@ -141,6 +184,7 @@
 				9C1342F596E6FEE849F0FAEA /* Frameworks */,
 				4D25DE28A4C6B307EEE8DA97 /* NikoSync */,
 				ED1960D9FFC0B02FF2F97D65 /* NikoSyncTests */,
+				38E28FD921F80685820E4831 /* NikoSyncUITests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -185,6 +229,24 @@
 			productReference = DD61E1447121792B126748C7 /* NikoSync.app */;
 			productType = "com.apple.product-type.application";
 		};
+		D579DEBA04CA229CC1609230 /* NikoSyncUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A500736C0C01921DCBEF184 /* Build configuration list for PBXNativeTarget "NikoSyncUITests" */;
+			buildPhases = (
+				3F96AE8C855243F6AF0DC0DC /* Sources */,
+				64BFC42B2B951744D908D089 /* Frameworks */,
+				3AD7A1E273A05B93F021D716 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4F5A67FC5F2C4F6C16E3EA00 /* PBXTargetDependency */,
+			);
+			name = NikoSyncUITests;
+			productName = NikoSyncUITests;
+			productReference = 22EF04B4189772511A4D09FE /* NikoSyncUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -214,11 +276,19 @@
 			targets = (
 				421EE7EBFABFCF5B225770EE /* NikoSync */,
 				23D1EA531972574ECA2812AA /* NikoSyncTests */,
+				D579DEBA04CA229CC1609230 /* NikoSyncUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		3AD7A1E273A05B93F021D716 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7764DCD312EF1A9A3F8C456D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -245,6 +315,7 @@
 				36FDE8336D1558A6BE55B4A6 /* NikoSyncTests.swift in Sources */,
 				175BA6BEBA9F34731B20CAC9 /* ConnectionTests.swift in Sources */,
 				1D6DBEB902BF4419B6154F25 /* PreviewTests.swift in Sources */,
+				8EA4AA3BE9E5BEBCF814FDB3 /* ControlPolicyTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -261,12 +332,29 @@
 				EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */,
 				2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */,
 				47B5858070037B96BC10470A /* WiFiCamera.swift in Sources */,
+				891A4539C4D59B5EBF726D7B /* CameraControls.swift in Sources */,
+				33E6D7DF6449A9C26AB0E767 /* ControlPolicy.swift in Sources */,
+				51BEA2979B574CD3DD53EE77 /* ControlView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3F96AE8C855243F6AF0DC0DC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FA9829724672F8E8E433108A /* RotationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		4F5A67FC5F2C4F6C16E3EA00 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = NikoSync;
+			target = 421EE7EBFABFCF5B225770EE /* NikoSync */;
+			targetProxy = EF838977BEBF147271DBED21 /* PBXContainerItemProxy */;
+		};
 		E10307EF3062C0939CBE9BEA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			name = NikoSync;
@@ -337,6 +425,23 @@
 			};
 			name = Debug;
 		};
+		26972BA5B795408CBB6C48DD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosyncuitests;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = NikoSync;
+			};
+			name = Debug;
+		};
 		4010A0EE6E09D9444AC94D06 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -353,7 +458,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -432,7 +537,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -449,7 +554,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -459,6 +564,24 @@
 			};
 			name = Debug;
 		};
+		B53E740BC5DA39E9D0F4EDB0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosyncuitests;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = NikoSync;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		C3C75CEDDB69C861C09E2B36 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -466,7 +589,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -480,6 +603,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		0A500736C0C01921DCBEF184 /* Build configuration list for PBXNativeTarget "NikoSyncUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B53E740BC5DA39E9D0F4EDB0 /* Release */,
+				26972BA5B795408CBB6C48DD /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		1525A415BE313BD78DD16123 /* Build configuration list for PBXNativeTarget "NikoSyncTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

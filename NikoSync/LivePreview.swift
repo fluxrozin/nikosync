@@ -33,6 +33,15 @@ struct PreviewRun: Codable {
     var finalMemoryMiB: Int?
     var cleanupConfirmed = false
     var result = Result.interrupted
+    var mode: TestMode?
+    var bodyAction: BodyAction?
+    var sessionID: UUID?
+    var startMS: Int?
+    var loss: PreviewLoss?
+    var trace: ControlTrail?
+    var lastImageMS: Int?
+    var layoutChanges: Int?
+    var phoneLandscape: Bool?
 
     mutating func measureResources() {
         peakThermal = max(peakThermal, ProcessInfo.processInfo.thermalState.rawValue)
@@ -55,6 +64,7 @@ struct PreviewRun: Codable {
 
 struct PreviewPicture {
     let image: UIImage
+    let grid: FocusGrid?
     let sequence: Int
     let receivedMS: Int
 }
@@ -98,6 +108,7 @@ final class LivePreview: ObservableObject {
     var onLinkLost: (() -> Void)?
     var active: Bool { phase != .idle }
 
+    let controls: CameraControls
     private let defaults: UserDefaults
     private var session: NativeCameraSession?
     private var transport: IdentifiedTransport?
@@ -113,6 +124,7 @@ final class LivePreview: ObservableObject {
     private var previousCheckpoint = 0
 
     init(defaults: UserDefaults) {
+        controls = CameraControls(defaults: defaults)
         self.defaults = defaults
         size = LiveViewStreamPreset(rawValue: defaults.string(forKey: "previewSize") ?? "") ?? .balanced
         compression = LiveViewQualityBias(rawValue: defaults.string(forKey: "previewCompression") ?? "") ?? .balanced
@@ -125,19 +137,27 @@ final class LivePreview: ObservableObject {
         self.session = session
         self.transport = transport
         self.route = route
+        controls.attach(session, transport, route)
         attached = true
     }
 
-    func detach() async {
+    func detach(eventFailed: Bool) async {
         attached = false
+        controls.stopWork()
+        if eventFailed, let transport, !active {
+            controls.noteLoss(.event, trace: await transport.trace)
+        }
+        if eventFailed { run?.loss = .event }
         stop(.lost)
         await cleanup?.value
+        await controls.drain()
+        controls.detach()
         session = nil
         transport = nil
     }
 
     func start() {
-        guard attached, !active, let session, let transport else { return }
+        guard attached, !active, !controls.working, let session, let transport else { return }
         phase = .opening
         busy = false
         meter = PreviewMeter()
@@ -147,6 +167,10 @@ final class LivePreview: ObservableObject {
                                         compression: compression.liveViewImageCompression)
         run = PreviewRun(route: route, requestedSize: demand.size, requestedCompression: demand.compression)
         savedIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        if let id = run?.run_id { controls.beginPreview(id) }
+        run?.mode = controls.mode
+        run?.sessionID = transport.sessionID
+        run?.startMS = milliseconds(since: transport.connectedAt)
         UIApplication.shared.isIdleTimerDisabled = true
         savedBatteryMonitoring = UIDevice.current.isBatteryMonitoringEnabled
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -166,7 +190,7 @@ final class LivePreview: ObservableObject {
             consume: { [weak self] frame, _ in
                 await self?.consume(frame) ?? false
             },
-            safePoint: { _, _ in }, // ConnectionModel alone drains the event channel.
+            safePoint: { [weak self] _, _ in await self?.controls.safePoint() }, // ConnectionModel alone drains the event channel.
             applied: { _ in }, resetCadence: {},
             health: { [weak self] health in
                 if self?.busy != health.bodyBusy { self?.busy = health.bodyBusy }
@@ -180,7 +204,8 @@ final class LivePreview: ObservableObject {
                     phase = .restarting
                 case .reconnect, .reconnectReady:
                     stop(.startFailed)
-                case .recover:
+                case .recover(let reason):
+                    run?.loss = PreviewLoss.classify(reason)
                     stop(.lost)
                     onLinkLost?()
                 }
@@ -194,13 +219,17 @@ final class LivePreview: ObservableObject {
 
     private func consume(_ frame: PTPLiveViewFrame) async -> Bool {
         guard runtime != nil else { return false }
+        controls.observeFrame(frame)
         let received = elapsed
         let sequence = meter.receive(at: received)
         if frame.isRecording == true { run?.recordingSeen = true }
         // Count repeated wire deliveries, but a cached JPEG is not a new
         // drawing. Let OpenCine's watchdog decide whether to restart.
         let rotation = Int(frame.rotation.displayDegreesClockwise)
-        if run?.rotation == rotation, lastJPEG == frame.jpeg {
+        let grid = frame.focus.map {
+            FocusGrid(width: $0.coordinateWidth, height: $0.coordinateHeight, rotation: rotation)
+        }
+        if run?.rotation == rotation, lastJPEG == frame.jpeg, picture?.grid == grid {
             run?.repeated += 1
             return true
         }
@@ -227,7 +256,7 @@ final class LivePreview: ObservableObject {
         run?.rotation = rotation
         lastJPEG = frame.jpeg
         picture = PreviewPicture(image: UIImage(cgImage: decoded, scale: 1, orientation: orientation),
-                                 sequence: sequence, receivedMS: received)
+                                 grid: grid, sequence: sequence, receivedMS: received)
         if phase != .playing { phase = .playing }
         redraw?()
         return true
@@ -236,6 +265,15 @@ final class LivePreview: ObservableObject {
     func didDraw(_ frame: PreviewPicture) {
         guard runtime != nil, picture?.image === frame.image else { return }
         meter.draw(sequence: frame.sequence, receivedMS: frame.receivedMS, at: elapsed)
+    }
+
+    func layout(landscape: Bool) {
+        guard active else { return }
+        if let prior = run?.phoneLandscape, prior != landscape {
+            let count = run?.layoutChanges ?? 0
+            run?.layoutChanges = count + 1
+        }
+        run?.phoneLandscape = landscape
     }
 
     private func tick() {
@@ -270,12 +308,15 @@ final class LivePreview: ObservableObject {
         busy = false
         finished.sample = meter.sample(at: elapsed)
         finished.measureResources()
+        finished.bodyAction = controls.marker
+        controls.stopWork()
         finished.result = reason
         current = finished
         store(finished)
         let retirement = runtime.stopPreview()
         cleanup = Task {
             await retirement?.value
+            await controls.drain()
             let applied = await transport.applied
             finished.acceptedSize = applied[PTPPropertyCode.liveViewImageSize.rawValue]?.first
             finished.acceptedCompression = applied[PTPPropertyCode.liveViewImageCompression.rawValue]?.first
@@ -286,6 +327,12 @@ final class LivePreview: ObservableObject {
                     finished.cleanupConfirmed = await transport.restorePreview(session)
                 }
             }
+            finished.trace = await transport.trace
+            finished.lastImageMS = await transport.lastImageMS
+            if let loss = finished.loss, let trace = finished.trace {
+                controls.noteLoss(loss, trace: trace)
+            }
+            controls.endPreview()
             store(finished)
             current = finished
             run = nil

@@ -18,7 +18,7 @@ struct ConnectionView: View {
                 status
                 if case .ready(let info) = model.phase {
                     Button { showPreview = true } label: {
-                        Label("ライブビュー", systemImage: "viewfinder")
+                        Label("ライブビューと操作試験", systemImage: "viewfinder")
                             .bold().frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -28,13 +28,18 @@ struct ConnectionView: View {
                     Button("キャンセル", role: .cancel) { model.disconnect() }
                 }
             } header: {
-                Text("M0-3   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
+                Text("M0-4   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
             }
             if model.phase.canStart {
                 setup
                 destination
             }
             Section {
+                if model.phase.canStart {
+                    Button("未接続で本体操作を記録") { showPreview = true }
+                        .accessibilityIdentifier("offlineControls")
+                }
+                NavigationLink("操作試験の記録") { ControlHistory(controls: model.preview.controls) }
                 NavigationLink("ライブビュー試験の記録") { PreviewHistory(preview: model.preview) }
                 NavigationLink("接続試験の記録（\(model.attempts.count)）") {
                     HistoryView(model: model)
@@ -97,7 +102,7 @@ struct ConnectionView: View {
         case .ready:
             Label("接続済み", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.mint).font(.title2.bold())
-            Text("本体を照合しました。撮影・画像転送は未実装です。").font(.footnote)
+            Text("本体を照合しました。撮影操作は Remote で有効になります。").font(.footnote)
         case .failed(let error):
             Label(pendingAP ? "承認後の接続を確認できません" : "接続できません", systemImage: "exclamationmark.triangle")
                 .font(.headline).foregroundStyle(.orange)

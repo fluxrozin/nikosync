@@ -34,6 +34,20 @@
                ReferencedContainer = "container:NikoSync.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D579DEBA04CA229CC1609230"
+               BuildableName = "NikoSyncUITests.xctest"
+               BlueprintName = "NikoSyncUITests"
+               ReferencedContainer = "container:NikoSync.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -58,6 +72,16 @@
                BlueprintIdentifier = "23D1EA531972574ECA2812AA"
                BuildableName = "NikoSyncTests.xctest"
                BlueprintName = "NikoSyncTests"
+               ReferencedContainer = "container:NikoSync.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "D579DEBA04CA229CC1609230"
+               BuildableName = "NikoSyncUITests.xctest"
+               BlueprintName = "NikoSyncUITests"
                ReferencedContainer = "container:NikoSync.xcodeproj">
             </BuildableReference>
          </TestableReference>

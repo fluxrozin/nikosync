@@ -181,7 +181,7 @@ final class ConnectionModel: ObservableObject {
                 timer?.cancel()
                 record(kind, route, date, began, "ready")
                 preview.attach(session, transport: transport, route: route)
-                preview.onLinkLost = { [weak self] in self?.disconnect() }
+                preview.onLinkLost = { [weak self] in self?.stop(.dropped) }
                 phase = .ready(snapshot)
                 await monitor(session, address: address, route: route, mayRecover: kind != .recovery)
             }
@@ -264,12 +264,15 @@ final class ConnectionModel: ObservableObject {
     private func monitor(_ session: NativeCameraSession, address: String,
                          route: WiFiRoute, mayRecover: Bool) async {
         while !Task.isCancelled {
-            do { _ = try await session.nextEvent() }
+            do {
+                let event = try await session.nextEvent()
+                if event.inferredRecordState != nil { preview.controls.updateMovie() }
+            }
             catch NativeCameraSessionError.timeout { continue }
             catch { break }
         }
         phase = .closing
-        await preview.detach()
+        await preview.detach(eventFailed: !Task.isCancelled)
         await shutdown(session)
         if mayRecover && !Task.isCancelled && !background {
             phase = .restarting
@@ -279,7 +282,7 @@ final class ConnectionModel: ObservableObject {
                 return
             }
         }
-        finish(Task.isCancelled ? .idle : .failed(.dropped))
+        finish(Task.isCancelled && stopReason != .dropped ? .idle : .failed(.dropped))
     }
 
     private func shutdown(_ session: NativeCameraSession) async {
@@ -312,6 +315,7 @@ final class ConnectionModel: ObservableObject {
         guard let operation, stopReason == nil else { return }
         stopReason = reason
         phase = .closing
+        preview.controls.stopWork()
         preview.stop(background ? .background : .disconnected)
         timer?.cancel()
         operation.cancel()
@@ -355,6 +359,7 @@ final class ConnectionModel: ObservableObject {
         guard phase.canStart else { return }
         defaults.removeObject(forKey: "zrProfile")
         preview.clearHistory()
+        preview.controls.clear()
         profile = nil
         host = ""
         search = nil

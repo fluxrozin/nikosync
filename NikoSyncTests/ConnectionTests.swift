@@ -9,6 +9,17 @@ private actor CameraScript {
     var operations: [PTPOperationCode] = []
     var guids: [Data] = []
     var drop = false
+    var refuseFrame = false
+    var failFrame = false
+    func busyFrame() { refuseFrame = true }
+    func breakFrame() { failFrame = true }
+    func configurePhoto(drive: UInt8) {
+        settings[PTPPropertyCode.liveViewSelector.rawValue] = Data([0])
+        settings[PTPPropertyCode.stillCaptureMode.rawValue] = Data([drive,0])
+        settings[PTPPropertyCode.stillShutterSpeed.rawValue] = Data([125,0,1,0])
+        settings[PTPPropertyCode.fNumber.rawValue] = Data([0x90,1])
+        settings[PTPPropertyCode.stillFocusMode.rawValue] = Data([0])
+    }
     var frame = Data()
     var settings: [UInt32: Data] = [PTPPropertyCode.liveViewImageSize.rawValue: Data([1]),
                                    PTPPropertyCode.liveViewImageCompression.rawValue: Data([2])]
@@ -16,6 +27,13 @@ private actor CameraScript {
         frame = Data(repeating: 0, count: 1024)
         frame[839] = 1
         frame.append(jpeg)
+    }
+    func enableAF() {
+        frame.replaceSubrange(16..<20, with: [0x17, 0x70, 0x0F, 0xA0])
+    }
+    func configureMovie() {
+        settings[PTPPropertyCode.liveViewSelector.rawValue] = Data([1])
+        settings[PTPPropertyCode.movieRecProhibitionCondition.rawValue] = Data([0,0,0,0])
     }
     func recordMovie() { frame[828] = 1 }
     func changePreviewSize() { settings[PTPPropertyCode.liveViewImageSize.rawValue] = Data([3]) }
@@ -68,7 +86,18 @@ private actor CameraScript {
             settings[key] = value
         case .getLiveViewImageEx:
             try await Task.sleep(for: .milliseconds(12))
+            if failFrame { throw NativeCameraSessionError.connectionFailed("private endpoint") }
+            if refuseFrame {
+                refuseFrame = false
+                let busy = try PTPOperationResponse(payloadBytes: [0x19,0x20,1,0,0,0])
+                return PTPIPTransactionResult(operationResponse: busy, data: Data())
+            }
             data = frame
+        case .getDevicePropDescEx:
+            data = Data([7,0x50,4,0,1,0x90,1,0x90,1,2,2,0,0x90,1,0x30,2])
+        case .initiateCapture, .initiateCaptureRecInMedia, .changeAfArea, .afDrive: break
+        case .startMovieRecInCard: frame[828] = 1
+        case .endMovieRec: frame[828] = 0
         case .startLiveView, .deviceReady, .endLiveView: break
         case .getStorageIDs: data = Data([1,0,0,0, 1,0,1,0])
         case .getStorageInfo:
@@ -548,6 +577,163 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(ops.last, .closeSession)
         XCTAssertEqual(model.preview.history.first?.result, .background)
         XCTAssertNil(model.preview.picture)
+    }
+
+    func testTransientBodyBusyKeepsPreviewAndSession() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        await script.busyFrame()
+        try await waitFor(model) { preview.current?.sample.received ?? 0 > 8 }
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        let run = try XCTUnwrap(preview.history.first)
+        XCTAssertEqual(run.restarts, 0)
+        XCTAssertEqual(run.result, .stopped)
+        XCTAssertTrue(run.trace?.entries.contains { $0.kind == .busy && $0.response == 0x2019 } == true)
+        XCTAssertTrue(run.trace?.entries.contains { $0.kind == .resumed } == true)
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .startLiveView }.count, 1)
+        model.disconnect()
+    }
+
+    func testEventDropIsDistinctFromFrameFailure() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        preview.controls.mark(.shutter)
+        await script.loseConnection()
+        try await waitFor(model) { !preview.active }
+        let run = try XCTUnwrap(preview.history.first)
+        XCTAssertEqual(run.loss, .event)
+        XCTAssertTrue(run.trace?.entries.contains { $0.kind == .eventClosed } == true)
+        XCTAssertEqual(run.bodyAction, .shutter)
+        XCTAssertFalse(run.cleanupConfirmed)
+        XCTAssertFalse(preview.controls.report.contains(model.host))
+        model.disconnect()
+    }
+
+    func testCommandFailureLeavesClosedDiagnosticsAndDoesNotRedial() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        await script.breakFrame()
+        try await waitFor(model) { !preview.active && model.phase.canStart }
+        let run = try XCTUnwrap(preview.history.first)
+        XCTAssertEqual(run.loss, .command)
+        XCTAssertTrue(run.trace?.entries.contains { $0.kind == .commandNetwork } == true)
+        XCTAssertFalse(preview.report.contains("private endpoint"))
+        XCTAssertFalse(preview.controls.report.contains("private endpoint"))
+        let ops = await script.operations
+        XCTAssertFalse(ops.contains(.endLiveView))
+        XCTAssertEqual(ops.filter { $0 == .openSession }.count, 2)
+    }
+
+    func testRemoteReleaseRequiresOptInSingleDriveAndDoesNotRepeat() async throws {
+        let (script, model) = try await previewFixture()
+        let controls = model.preview.controls
+        await script.configurePhoto(drive: 1)
+        controls.request(.release)
+        XCTAssertFalse(controls.working)
+        controls.select(.remote)
+        controls.request(.release)
+        controls.request(.release)
+        try await waitFor(model) { !controls.working }
+        XCTAssertEqual(controls.history.first?.outcome, .complete)
+        XCTAssertNotNil(controls.history.first?.ackMS)
+        await script.configurePhoto(drive: 2)
+        controls.request(.release)
+        try await waitFor(model) { !controls.working }
+        XCTAssertEqual(controls.history.first?.outcome, .blocked)
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .initiateCapture || $0 == .initiateCaptureRecInMedia }.count, 1)
+        XCTAssertFalse(ops.contains(.changeCameraMode))
+        XCTAssertFalse(ops.contains(.startLiveView))
+        model.disconnect()
+    }
+
+    func testRemoteApertureUsesDescriptorAndVerifiesRestore() async throws {
+        let (script, model) = try await previewFixture()
+        let controls = model.preview.controls
+        await script.configurePhoto(drive: 1)
+        controls.select(.remote)
+        controls.request(.aperture)
+        try await waitFor(model) { !controls.working }
+        let row = try XCTUnwrap(controls.history.first)
+        XCTAssertEqual(row.outcome, .restored)
+        XCTAssertEqual(row.before, 400)
+        XCTAssertEqual(row.readback, 560)
+        XCTAssertEqual(row.after, 400)
+        let settings = await script.settings
+        XCTAssertEqual(settings[PTPPropertyCode.fNumber.rawValue], Data([0x90,1]))
+        model.disconnect()
+    }
+
+    func testRecordingOnBodyCannotBeStoppedRemotelyOrTriggerRelease() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configurePhoto(drive: 1)
+        await script.recordMovie()
+        preview.controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.controls.recording == true }
+        preview.controls.request(.movieStop)
+        preview.controls.request(.release)
+        try await waitFor(model) { !preview.controls.working }
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        let ops = await script.operations
+        XCTAssertFalse(ops.contains(.endMovieRec))
+        XCTAssertFalse(ops.contains(.initiateCapture))
+        XCTAssertFalse(ops.contains(.initiateCaptureRecInMedia))
+        XCTAssertFalse(ops.contains(.endLiveView))
+        model.disconnect()
+    }
+
+    func testTouchAFRequiresCurrentDisplayedGridAndRunsAtSafePoint() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        preview.controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        let grid = try XCTUnwrap(preview.picture?.grid)
+        preview.controls.touchEnabled = true
+        let point = FocusGrid.Point(x: 2000, y: 1500)
+        preview.controls.request(.focus, point: point, displayed: nil)
+        XCTAssertFalse(preview.controls.working)
+        preview.controls.request(.focus, point: point, displayed: grid)
+        try await waitFor(model) { !preview.controls.working }
+        XCTAssertEqual(preview.controls.history.first?.outcome, .moved)
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .changeAfArea || $0 == .afDrive }, [.changeAfArea, .afDrive])
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
+    func testRemoteRecordingNeedsLiveHeaderAndStopsOwnTakeOnly() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configureMovie()
+        preview.controls.select(.remote)
+        preview.controls.request(.movieStart)
+        try await waitFor(model) { !preview.controls.working }
+        XCTAssertEqual(preview.controls.history.first?.outcome, .blocked)
+        preview.start()
+        try await waitFor(model) { preview.controls.recording == false }
+        preview.controls.request(.movieStart)
+        try await waitFor(model) { preview.controls.ownsMovie && !preview.controls.working }
+        preview.controls.request(.movieStop)
+        try await waitFor(model) { preview.controls.recording == false && !preview.controls.working }
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .startMovieRecInCard || $0 == .endMovieRec },
+                       [.startMovieRecInCard, .endMovieRec])
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
     }
 
     func testInputAndFailureClassification() async {
