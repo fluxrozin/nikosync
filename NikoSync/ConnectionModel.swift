@@ -18,7 +18,7 @@ struct CameraProfile: Codable {
 /// Deliberately closed fields. Never export the host, PIN, camera name, body key or SDK errors.
 struct ConnectionAttempt: Identifiable, Codable {
     enum Kind: String, Codable {
-        case pairing, verification, reconnect, recovery
+        case discovery, pairing, apReturn, verification, reconnect, recovery
     }
     let id: UUID
     let date: Date
@@ -39,7 +39,7 @@ struct ConnectionAttempt: Identifiable, Codable {
 final class ConnectionModel: ObservableObject {
     enum Phase: Equatable {
         case idle, searching, connecting, approval(String?), restarting, reading
-        case ready(CameraInfo), closing, failed(LinkFailure)
+        case waitingForAP(Bool), ready(CameraInfo), closing, failed(LinkFailure)
 
         var canStart: Bool {
             switch self {
@@ -64,6 +64,8 @@ final class ConnectionModel: ObservableObject {
     private let guid: Data
     private let restartDelay: Duration
     private let timeout: Duration
+    private let network: CameraNetwork
+    private var verifyRequested = false
     private var operation: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var approval: CheckedContinuation<Bool, Never>?
@@ -73,11 +75,13 @@ final class ConnectionModel: ObservableObject {
     private var background = false
 
     init(defaults: UserDefaults = .standard, camera: WiFiCamera = WiFiCamera(),
-         restartDelay: Duration = .seconds(5), timeout: Duration = .seconds(60)) {
+         restartDelay: Duration = .seconds(5), timeout: Duration = .seconds(60),
+         network: CameraNetwork = CameraNetwork()) {
         self.defaults = defaults
         self.camera = camera
         self.restartDelay = restartDelay
         self.timeout = timeout
+        self.network = network
         guid = PTPIPInitiator.resolvedAppGUID(persistedGUID: defaults.data(forKey: "initiator"))
         defaults.set(guid, forKey: "initiator")
         let saved = defaults.data(forKey: "zrProfile").flatMap {
@@ -95,9 +99,22 @@ final class ConnectionModel: ObservableObject {
         guard phase.canStart, !background else { return }
         search = nil
         phase = .searching
+        let route = self.route
+        let preferred = profile?.route == route ? profile?.host : nil
+        approvalMS = 0
         operation = Task {
-            let result = await WiFiCamera.discover(route: route)
-            if !Task.isCancelled { search = result }
+            let began = ContinuousClock.now
+            let date = Date()
+            let result = await network.find(route, preferred)
+            guard !Task.isCancelled, !background else { finish(.idle); return }
+            record(.discovery, route, date, began, result.status.rawValue)
+            if route == .camera, result.rows.count == 1,
+               let address = CameraCandidate.localAddress(result.rows[0].host) {
+                host = address
+                start(address, route: route, kind: nextKind)
+                return
+            }
+            search = result
             finish(.idle)
         }
     }
@@ -105,9 +122,12 @@ final class ConnectionModel: ObservableObject {
     func connect() {
         guard phase.canStart, !background, let address = CameraCandidate.localAddress(host) else { return }
         host = address
-        let kind: ConnectionAttempt.Kind = profile == nil ? .pairing :
+        start(address, route: route, kind: nextKind)
+    }
+
+    private var nextKind: ConnectionAttempt.Kind {
+        profile == nil ? .pairing :
             (profile?.verified == true ? .reconnect : .verification)
-        start(address, route: route, kind: kind)
     }
 
     private func start(_ address: String, route: WiFiRoute, kind: ConnectionAttempt.Kind) {
@@ -129,20 +149,15 @@ final class ConnectionModel: ObservableObject {
         var link: NativeCameraSession?
         do {
             try Task.checkCancellation()
-            let result = try await camera.open(host: address, guid: guid, expected: profile?.body) {
-                [weak self] pin in
-                await self?.requestApproval(pin) ?? false
-            }
+            let result = try await open(address)
             switch result {
             case .paired(let body):
                 try Task.checkCancellation()
                 save(CameraProfile(host: address, route: route, body: body, verified: false))
                 timer?.cancel()
                 record(kind, route, date, began, "confirmed")
-                // A camera AP restarts after the operator finishes the wizard
-                // on the body. A fixed delay cannot establish Wi-Fi membership.
                 if route == .camera {
-                    finish(.idle)
+                    await waitForAP(address)
                     return
                 }
                 phase = .restarting
@@ -174,6 +189,70 @@ final class ConnectionModel: ObservableObject {
             record(kind, route, date, began, reason.rawValue, stage: stage)
             finish(reason == .cancelled ? .idle : .failed(reason))
         }
+    }
+
+    private func open(_ address: String) async throws -> WiFiCamera.Result {
+        let expected = profile?.body
+        let approve: WiFiCamera.Approval = { [weak self] pin in
+            await self?.requestApproval(pin) ?? false
+        }
+        do {
+            return try await camera.open(host: address, guid: guid, expected: expected, approve: approve)
+        } catch {
+            guard expected != nil, !Task.isCancelled else { throw error }
+            let delay: Duration
+            switch LinkFailure.classify(error) {
+            case .busy: delay = restartDelay
+            case .network, .timeout, .dropped, .notListening: delay = network.interval
+            default: throw error
+            }
+            try await Task.sleep(for: delay)
+            try Task.checkCancellation()
+            return try await camera.open(host: address, guid: guid, expected: expected, approve: approve)
+        }
+    }
+
+    func verifyNow() {
+        if case .waitingForAP = phase { verifyRequested = true }
+    }
+
+    // ConfirmPairing proves the old endpoint was up. Wait for it to stop
+    // answering and come back before sending another PTP/IP Init.
+    private func waitForAP(_ address: String) async {
+        let began = ContinuousClock.now
+        let date = Date()
+        let deadline = began + network.limit
+        approvalMS = 0
+        verifyRequested = false
+        var wentAway = false
+        phase = .waitingForAP(false)
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            if !background {
+                let reply = await network.probe(address)
+                guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
+                if !background {
+                    switch reply {
+                    case .denied:
+                        record(.apReturn, .camera, date, began, LinkFailure.permission.rawValue, stage: .restart)
+                        finish(.failed(.permission))
+                        return
+                    case .refused, .noNetwork, .noRoute, .timeout:
+                        wentAway = true
+                        phase = .waitingForAP(true)
+                    default: break
+                    }
+                    if verifyRequested || (wentAway && reply == .open) {
+                        record(.apReturn, .camera, date, began, verifyRequested ? "manual" : "returned")
+                        start(address, route: .camera, kind: .verification)
+                        return
+                    }
+                }
+            }
+            do { try await Task.sleep(for: network.interval) } catch { break }
+        }
+        let reason: LinkFailure = Task.isCancelled ? .cancelled : .restartTimeout
+        record(.apReturn, .camera, date, began, reason.rawValue, stage: .restart)
+        finish(Task.isCancelled ? .idle : .failed(reason))
     }
 
     // Drain the event socket so that the SDK can answer camera liveness probes.
@@ -237,6 +316,7 @@ final class ConnectionModel: ObservableObject {
         background = value
         if value {
             search = nil
+            if case .waitingForAP = phase { return }
             if case .ready = phase { resumeOnActive = true }
             if phase == .restarting { resumeOnActive = true }
             stop(.cancelled)

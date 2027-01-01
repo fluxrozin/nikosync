@@ -62,7 +62,7 @@ struct ConnectionView: View {
         case .searching:
             ProgressView("カメラを検索中…")
             if model.route == .camera {
-                Text("Bonjour と Wi-Fi のルーター情報を確認中です。どちらもない場合は PTP/IP の検索に約20秒かかることがあります。")
+                Text("約45秒間、Bonjour と PTP/IP の応答を探します。候補が1件なら自動で接続を開始します。")
             }
         case .connecting: ProgressView("ZR に接続中…")
         case .reading: ProgressView("電池・カード情報を取得中…")
@@ -78,6 +78,11 @@ struct ConnectionView: View {
                 Text("確認番号を読み取れません。登録を中止してやり直してください。")
             }
             Button("拒否", role: .destructive) { model.respond(false) }
+        case .waitingForAP(let wentAway):
+            ProgressView(wentAway ? "ZR の Wi-Fi の復帰を待っています…" : "承認済み・Wi-Fi の再起動待ち…")
+            Text("ZR のペアリング完了画面を中央ボタンで確定してください。Wi-Fi の再開を最長90秒待ち、自動で接続します。")
+            Text("iPhone が自動で戻らない場合は「設定」で ZR の Wi-Fi に再参加し、この画面に戻ってください。")
+            Button("再参加済み・今すぐ接続を確認") { model.verifyNow() }
         case .restarting:
             ProgressView("再接続の待機中…")
             Text("ZR の Wi-Fi が再開したら、同じネットワークに参加してください。自動で1回再接続します。")
@@ -106,7 +111,7 @@ struct ConnectionView: View {
             }
             if pendingAP {
                 Text("1. ZR のペアリング完了画面を中央ボタンで確定し、［PCと接続］で保存した接続設定を選びます。")
-                Text("2. iPhone の「設定」で ZR の Wi-Fi に再参加し、戻って「登録後の接続を確認」を押します。検索や再登録は不要です。")
+                Text("2. iPhone を ZR の Wi-Fi に接続し、「自動検出して接続」を押します。再登録は不要です。")
             } else if model.route == .camera && model.profile != nil {
                 Text("ZR の［PCと接続］で保存した接続設定を選び、iPhone をその Wi-Fi に接続してください。")
             } else if model.route == .camera {
@@ -121,8 +126,18 @@ struct ConnectionView: View {
 
     @ViewBuilder private var destination: some View {
         Section {
-            Button { enteringIP = false; model.discover() } label: {
-                Label("近くのカメラを検索", systemImage: "magnifyingglass")
+            if model.route == .camera {
+                Button { enteringIP = false; model.discover() } label: {
+                    Label("自動検出して接続", systemImage: "magnifyingglass")
+                        .frame(maxWidth: .infinity).bold()
+                }
+                .buttonStyle(.borderedProminent)
+                Text("ZR の Wi-Fi に直接参加してから押してください。候補が1件なら接続に進みます。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Button { enteringIP = false; model.discover() } label: {
+                    Label("近くのカメラを検索", systemImage: "magnifyingglass")
+                }
             }
             if let search = model.search {
                 Text(search.status.message)
@@ -131,11 +146,19 @@ struct ConnectionView: View {
                     Link("NikoSync の設定を開く", destination: settings)
                 }
                 ForEach(search.rows) { row in
-                    Button { model.host = row.host; enteringIP = false } label: {
+                    Button {
+                        model.host = row.host
+                        enteringIP = false
+                        if model.route == .camera { model.connect() }
+                    } label: {
                         LabeledContent(row.name, value: row.host)
                     }
                 }
             }
+        } header: {
+            Text(model.profile?.verified == true ? "登録済みの ZR" : "接続先")
+        }
+        Section {
             TextField("カメラの IPv4 アドレス", text: $model.host)
                 .focused($enteringIP).keyboardType(.decimalPad)
                 .autocorrectionDisabled().privacySensitive()
@@ -152,16 +175,16 @@ struct ConnectionView: View {
                 Text(pendingAP ? "登録後の接続を確認" : (model.profile == nil ? "初回登録を開始" : "再接続"))
                     .frame(maxWidth: .infinity).bold()
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .disabled(CameraCandidate.localAddress(model.host) == nil)
             if model.profile != nil {
                 Button("登録を忘れる…", role: .destructive) { confirmForget = true }
             }
         } header: {
-            Text(model.profile?.verified == true ? "登録済みの ZR" : "接続先")
+            Text("手動接続")
         } footer: {
             if model.route == .camera {
-                Text("ZR の Wi-Fi に直接参加している場合だけ「Wi-Fi のルーター」を選べます。手入力する場合は Wi-Fi 詳細の「ルーター」欄を確認してください。")
+                Text("自動検出に失敗した場合は、保存先か ZR の Wi-Fi 詳細にある「ルーター」欄の IPv4 を使えます。")
             } else {
                 Text("Bonjour の検出結果を選ぶか、カメラ自身のローカル IPv4 を入力してください。")
             }
@@ -198,7 +221,7 @@ private struct HistoryView: View {
                     let runs = model.attempts.filter { $0.route == route && $0.kind == .reconnect }.prefix(10)
                     LabeledContent(route.rawValue, value: "\(runs.filter { $0.outcome == "ready" }.count) / \(runs.count)")
                 }
-                Text("初回承認・承認後の照合・自動復帰は別集計です。末尾の履歴には取消も含みます。")
+                Text("検索・初回承認・Wi-Fi 復帰待ち・承認後の照合・自動復帰は別集計です。末尾の履歴には取消も含みます。")
                     .font(.footnote)
             }
             if !model.attempts.isEmpty {
@@ -233,6 +256,7 @@ private extension ConnectionAttempt {
 private extension LinkStage {
     var title: String {
         switch self {
+        case .restart: return "ZR の Wi-Fi 復帰待ち"
         case .handshake: return "PTP/IP の通信開始"
         case .session: return "カメラのセッション開始"
         case .identity: return "本体の照合"
@@ -248,7 +272,6 @@ private extension CameraSearch.Status {
     var message: String {
         switch self {
         case .bonjour: return "Bonjour で見つかりました。接続先を選んでください。"
-        case .gateway: return "Bonjour の候補はありません。ZR に直接接続している場合は、下のアドレスを選ぶと手入力を省けます。まだカメラの応答は確認していません。"
         case .responder: return "PTP/IP の応答がありました。候補を選んで接続すると、機種を確認します。"
         case .noWiFi: return "検索に使える Wi-Fi の IPv4 がありません。ZR の Wi-Fi に参加してから再検索してください。"
         case .denied: return "通信が許可されていません。設定でローカルネットワークを許可して再検索してください。"
@@ -262,6 +285,7 @@ private extension CameraSearch.Status {
 private extension LinkFailure {
     var message: String {
         switch self {
+        case .restartTimeout: return "Wi-Fi の再開を確認できませんでした。登録は保存済みです。ZR の Wi-Fi に参加してから、自動検出して接続してください。"
         case .permission: return "「設定」で NikoSync のローカルネットワークを許可してください。"
         case .notListening: return "接続先が PTP/IP の接続を拒否しました。ZR の［PCと接続］で接続設定を選び、Wi-Fi の再開を待ってください。"
         case .profileRequired: return "ZR で保存済みの接続設定を確認してください。登録が消えている場合は再登録が必要です。"

@@ -43,11 +43,12 @@ struct CameraAP: Equatable {
 }
 
 struct CameraSearch {
-    enum Status { case bonjour, gateway, responder, noBonjour, noWiFi, denied, unanswered, interrupted }
+    enum Status: String { case bonjour, responder, noBonjour, noWiFi, denied, unanswered, interrupted }
     let status: Status
     var rows: [CameraCandidate] = []
 
-    static func resolve(_ cameras: [DiscoveredCamera], route: WiFiRoute, wifi: () -> CameraAP?,
+    static func resolve(_ cameras: [DiscoveredCamera], route: WiFiRoute, preferred: String? = nil,
+                        wifi: () -> CameraAP?,
                         check: ([String]) async -> [String: HostProbeVerdict]) async -> Self {
         let held = Set(cameras.filter(\.isHeldByAnotherDevice).map(\.ip))
         var seen = held
@@ -60,18 +61,23 @@ struct CameraSearch {
         guard route == .camera else { return Self(status: .noBonjour) }
         guard let link = wifi(), !link.hosts.isEmpty else { return Self(status: .noWiFi) }
 
-        // The Wi-Fi router is a shortcut for manual entry on a camera AP.
-        // Leave even the first TCP connection to the user's explicit action.
+        // A network address alone is never a discovery. Check known endpoints
+        // first, then the remaining on-link hosts. Identity is read in the
+        // actual session, avoiding a second Init on the camera's pairing screen.
         var pending = link.hosts.filter { !held.contains($0) }
-        if let gateway = link.gateway, pending.contains(gateway) {
-            guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
-            return Self(status: .gateway, rows: [
-                CameraCandidate(host: gateway, name: "Wi-Fi のルーター（未確認）")
-            ])
+        var priority: [String] = []
+        for host in [preferred, link.gateway].compactMap({ $0 }) where pending.contains(host) {
+            priority.append(host)
+            pending.removeAll { $0 == host }
         }
-        while !pending.isEmpty {
-            let batch = Array(pending.prefix(32))
-            pending.removeFirst(batch.count)
+        while !priority.isEmpty || !pending.isEmpty {
+            let batch: [String]
+            if priority.isEmpty {
+                batch = Array(pending.prefix(32))
+                pending.removeFirst(batch.count)
+            } else {
+                batch = [priority.removeFirst()]
+            }
             guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
             let replies = await check(batch)
             guard !Task.isCancelled, wifi() == link else { return Self(status: .interrupted) }
@@ -90,7 +96,6 @@ struct CameraSearch {
 private extension CameraAP {
     static func current(_ path: NWPath) -> Self? {
         let names = Set(path.availableInterfaces.filter { $0.type == .wifi }.map(\.name))
-        guard !names.isEmpty else { return nil }
         let gateway = path.gateways.compactMap { endpoint -> String? in
             guard case .hostPort(.ipv4(let ip), _) = endpoint else { return nil }
             return ip.rawValue.map { String($0) }.joined(separator: ".")
@@ -111,7 +116,10 @@ private extension CameraAP {
         var cursor = list
         while let item = cursor?.pointee {
             cursor = item.ifa_next
-            guard names.contains(String(cString: item.ifa_name)),
+            let name = String(cString: item.ifa_name)
+            // A manually joined, Internet-less AP can have no usable default
+            // path. Still check the iPhone's active Wi-Fi interface.
+            guard names.contains(name) || (names.isEmpty && name == "en0"),
                   item.ifa_flags & UInt32(IFF_UP) != 0,
                   item.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET),
                   let address = ipv4(item.ifa_addr), CameraDiscovery.isPrivateIPv4(address),
@@ -137,7 +145,7 @@ struct CameraInfo: Equatable {
 }
 
 enum LinkStage: String, Codable {
-    case handshake, session, identity, challenge, confirmation, control, snapshot
+    case restart, handshake, session, identity, challenge, confirmation, control, snapshot
 }
 
 struct LinkIssue: Error {
@@ -149,6 +157,7 @@ enum LinkFailure: String, Error {
     case permission, busy, recording, rejected, noChallenge, noIdentity, wrongBody
     case unsupported, asleep, timeout, network, dropped, cancelled
     case notListening, profileRequired, handshakeRejected
+    case restartTimeout
 
     static func classify(_ error: Error) -> LinkFailure {
         if let issue = error as? LinkIssue { return issue.failure }
@@ -274,6 +283,17 @@ private actor IdentifiedTransport: CameraTransport {
     }
 }
 
+struct CameraNetwork {
+    var find: @Sendable (WiFiRoute, String?) async -> CameraSearch = { route, saved in
+        await WiFiCamera.discover(route: route, preferred: saved)
+    }
+    var probe: @Sendable (String) async -> HostProbeVerdict = { host in
+        await PTPIPTransport.probePort(host: host, timeoutMilliseconds: 1_500)
+    }
+    var interval: Duration = .seconds(1)
+    var limit: Duration = .seconds(90)
+}
+
 struct WiFiCamera {
     typealias Dial = @Sendable (String, Data) async throws -> any CameraTransport
     typealias Approval = @Sendable (String?) async -> Bool
@@ -287,17 +307,37 @@ struct WiFiCamera {
         try await PTPIPTransport.connect(host: host, guid: guid, friendlyName: "NikoSync")
     }
 
-    static func discover(route: WiFiRoute) async -> CameraSearch {
+    static func discover(route: WiFiRoute, preferred: String?) async -> CameraSearch {
         let source = NikonAppleDiscoverySources()
         let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
         monitor.start(queue: DispatchQueue(label: "NikoSync.WiFi"))
         defer { monitor.cancel(); source.close() }
-        let cameras = await source.bonjour(timeout: .seconds(5))
-        return await CameraSearch.resolve(cameras, route: route, wifi: {
-            CameraAP.current(monitor.currentPath)
-        }) { hosts in
-            await PTPIPTransport.scanPorts(hosts: hosts, width: 32, timeoutMilliseconds: 1_500)
+        let deadline = ContinuousClock.now + .seconds(45)
+        var result = CameraSearch(status: .interrupted)
+        // A saved setup can answer even when the AP supplies no usable
+        // interface metadata or Bonjour announcement after re-association.
+        if route == .camera, let preferred, let host = CameraCandidate.localAddress(preferred),
+           !Task.isCancelled {
+            let reply = await PTPIPTransport.probePort(host: host, timeoutMilliseconds: 1_500)
+            if reply == .open {
+                return CameraSearch(status: .responder, rows: [CameraCandidate(host: host, name: "保存先")])
+            }
+            if reply == .denied { return CameraSearch(status: .denied) }
         }
+        repeat {
+            guard !Task.isCancelled else { return CameraSearch(status: .interrupted) }
+            let cameras = await source.bonjour(timeout: route == .camera ? .milliseconds(1_400) : .seconds(5))
+            guard !Task.isCancelled else { return CameraSearch(status: .interrupted) }
+            result = await CameraSearch.resolve(cameras, route: route, preferred: preferred, wifi: {
+                CameraAP.current(monitor.currentPath)
+            }) { hosts in
+                guard ContinuousClock.now < deadline else { return [:] }
+                return await PTPIPTransport.scanPorts(hosts: hosts, width: 32, timeoutMilliseconds: 1_500)
+            }
+            if route != .camera || !result.rows.isEmpty || result.status == .denied { break }
+            do { try await Task.sleep(for: .milliseconds(850)) } catch { break }
+        } while ContinuousClock.now < deadline
+        return result
     }
 
     func open(host: String, guid: Data, expected: Data?, approve: @escaping Approval) async throws -> Result {
