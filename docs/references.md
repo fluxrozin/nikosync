@@ -23,6 +23,19 @@
 
 接続を抽象化する [NikonConnectPort](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonIntegration.swift#L48-L91) はアプリが実装するインターフェース。1台用の試作はNativeCameraSessionを直接利用できる。[同セッションはNikonMonitorLinkにも適合](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonMonitorRuntime.swift#L692-L696)するため、制御とライブビューを同じセッション上に統合できる。[上流の権限宣言](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/Info.plist) は参考とし、利用するローカルネットワーク、Bonjour、外部カメラ、写真への追加等の用途に絞る。
 
+## カメラ AP の接続手順の照合
+
+M0-2 の実機で探索と承認後の接続に失敗したため、固定版 OpenZCine の iOS アプリが OpenCineNikon を呼ぶ順序を確認した。[0.2.3 の設計](architecture.md)に反映した点と差分を示す。
+
+| 段階 | OpenZCine の処理 | NikoSync の選択 |
+|---|---|---|
+| ネットワーク参加後 | [保存先へ直接接続、探索を約45秒待って接続](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L4120-L4187)。[探索処理](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeCameraDiscovery.swift#L13-L22)は SDK の [NikonDiscovery](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonDiscovery.swift#L100-L184) を使用 | 利用者の操作で保存先の応答確認、Bonjour、Wi-Fi 内で TCP の応答確認。初期化を二重に行わず、本接続で機種を確認。複数候補は利用者が選択 |
+| 承認 | [仮セッションを閉じ、本体での確定を待つ](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L4979-L5001) | 番号の照合とアプリでの明示的な承認を維持。承認成功時と本体照合完了時を別に記録 |
+| AP の再開 | [90秒の監視、切断と復帰の確認、既知のホストへの再接続](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L7073-L7165) | TCP 15740 のみで監視。[上流の署名設定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/Runner.entitlements)にある Wi-Fi 情報取得や Hotspot Configuration は追加しない。iOS が戻らなければ「設定」で再参加 |
+| 接続失敗 | [接続確立の再試行条件と待機](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L7998-L8060) | 保存済み登録の一時的な通信失敗は1秒、Busy は5秒待って1回再試行。初回承認や別ボディの拒否は再試行しない |
+
+接続時の相違点も残る。OpenZCine は [SDK の承認後の制御モード切替](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L1853-L1896)まで進め、[承認後に通信が切れた場合](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L5115-L5148)も復帰を待つ。NikoSync は承認成功を受けた時点で仮接続を閉じ、保存先への接続で同一ボディを確認してから制御モードに入る。[接続元の識別情報](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPHandshake.swift#L9-L29)は既存登録との整合のため、保存済み GUID と従来のアプリ名を維持した。これらの違いが実機に及ぼす影響は未確認。
+
 ## 表示と保存を分ける根拠
 
 1. **イベントの読み出し**　GetEventExは読み出し時にキューをクリアする。[実装](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L324-L339) はエラーや正常応答以外でも空配列を返す。端末側で「新着なし」と「読み出し失敗」を区別できない場合があり、イベントだけで全件転送の完了を判定できない。
