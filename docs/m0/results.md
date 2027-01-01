@@ -2,14 +2,14 @@
 
 [文書一覧](../README.md) · [試験手順・合格条件・性能目標](test-plan.md) · [互換性表](compatibility.md)
 
-**M0-2 の実機向け未署名 IPA を生成。** iPhone への署名・導入と ZR での Wi-Fi 接続は未確認。実機の判定に模擬応答による試験や上流の CI の結果は含めない。
+**M0-2 は実機で確認番号の表示まで到達。** 初回承認後の接続確立と再接続は未確認。実機の判定に模擬応答による試験や上流の CI の結果は含めない。
 
 ## 実施状況
 
 | ID | 試験 | 機能 | 性能 | 最初に残す証跡 |
 |---|---|---|---|---|
 | M0-1 | 依存・ビルド | PASS（未署名 IPA まで） | — | [Actions #1](https://github.com/fluxrozin/nikosync/actions/runs/53071674981) と下記の工程別記録 |
-| M0-2 | Wi-Fi 接続（実機） | NOT_RUN | NOT_RUN | [実機試験手順](wifi.md)に沿って初回承認、再接続10回の成否と所要時間、誤接続を記録 |
+| M0-2 | Wi-Fi 接続（実機） | PARTIAL | NOT_RUN | `M02-AP-01` で手入力による確認番号の表示まで到達。[実機試験手順](wifi.md)に沿って自動検出、初回承認、再接続10回を確認する |
 | M0-3 | LV | NOT_RUN | NOT_RUN | 15分の受信・描画、寸法、停止・復帰、遅延の測定起点 |
 | M0-4 | 操作の共存 | NOT_RUN | NOT_RUN | 本体操作・アプリ操作の可否、設定差分、応答時間 |
 | M0-5 | 通知と差分 | NOT_RUN | NOT_RUN | イベント検出、見逃し、差分回収、残った欠落・重複、検出時間 |
@@ -31,6 +31,31 @@
 
 ## M0-2 実行記録
 
+### カメラ AP での初回登録（M02-AP-01）
+
+2027-01-01 の実機報告。対象は 0.2.0（ビルド 2）、ZR の FW、iPhone 機種と OS は未記録。試行 ID は記録用に付与し、端末のログは取得していない。
+
+1. iPhone は ZR の Wi-Fi に参加し、ZR は Wireless Transmitter Utility の起動を案内するペアリング待ち画面に到達。
+2. 「近くのカメラを検索」では候補が表示されなかった。Bonjour の広告、受信、アドレス解決のどこで止まったかは未特定。
+3. iPhone の Wi-Fi 詳細の「ルーター」に表示された IPv4 を手入力すると確認番号が表示された。番号の一致と承認、AP 再起動後の照合、機種・カード情報の読出し、再接続回数と所要時間は未確認。
+
+再試験では 0.2.1 の「カメラ AP」で、IP を入力せずに検索結果から確認番号まで進めるかを確認する。登録済みの場合はその設定を保ち、再接続と初回登録の結果を分ける。
+
+### 0.2.1 のビルドとテスト
+
+2027-01-01 02:32 UTC に [コミット 2244748](https://github.com/fluxrozin/nikosync/commit/224474845b30644430da86b56b9f5f1ff24f00b0) から [Actions #3](https://github.com/fluxrozin/nikosync/actions/runs/53076441549/job/164355813325) を実行。対象は NikoSync 0.2.1（ビルド 3）。
+
+| 工程 | 判定 | 確認内容 |
+|---|---|---|
+| 検索処理の比較 | PASS | Bonjour が空でカメラ AP のゲートウェイが TCP 15740 に応答する模擬条件で、0.2.0 では候補0件、0.2.1 では1件。WSL 内の Swift コンテナで探索処理を取り出し、通信なしで実行 |
+| 実機向けビルドと IPA の再検査 | PASS | iPhoneOS、arm64、最低 iOS 17.0。署名・プロファイルなし。ローカルネットワークの用途説明、Bonjour 宣言、同梱ライセンス、SHA-256 を確認 |
+| Simulator 起動・XCTest | PASS | iPhone 17 Pro、iOS 26.5。既存9件と[探索の回帰試験](../../NikoSyncTests/ConnectionTests.swift)5件の合計14件に成功。失敗0件。ゲートウェイの有無、探索範囲、通信拒否、Wi-Fi の変化、他方式への影響を模擬条件で確認 |
+| 実機での再試験 | NOT_RUN | [カメラ AP の手順](wifi.md)で候補の種類と選択後の挙動を確認する |
+
+[IPA 成果物](https://github.com/fluxrozin/nikosync/actions/runs/53076441549/artifacts/18375149340) は 3,883,647 バイト。SHA-256 は `af78ccaf44aa5432c48be36d1e81ce05123ce8216700778cb1e6c545712c0aeb`。保持期限は 2027-01-15 02:35 UTC。
+
+### 0.2.0 のビルドとテスト
+
 2027-01-01 02:07 UTC に [コミット 83f517a](https://github.com/fluxrozin/nikosync/commit/83f517ab6edf2c2c95e08de5f4bd1e581c525b91) から [Actions #2](https://github.com/fluxrozin/nikosync/actions/runs/53073660682/job/164346769223) を実行。NikoSync 0.2.0（ビルド 2）、Bundle ID は `com.fluxrozin.nikosync`。
 
 実行環境は macos-26（イメージ 20261215.0569.1）、macOS 26.7.3、Xcode 26.6（17F113）、Swift 6.3.3、iPhoneOS SDK 26.5。[ビルド手順](../development.md)の `bash scripts/ios.sh` を `resolve`、`package`、`test` の順で実行し、すべて成功。
@@ -42,7 +67,7 @@
 | Simulator 起動・XCTest | PASS | iPhone 17 Pro、iOS 26.5。接続5件と既存4件の合計9件に成功。失敗0件 |
 | [模擬 PTP 応答](../../NikoSyncTests/ConnectionTests.swift) | PASS | 初回承認と照合後、同じ GUID で再承認なしの再接続10/10。連打、同じ IP の別ボディ、拒否・取消・時間切れ、通信断と背面移行からの復帰、手動切断、記録の匿名化を確認。無線通信は使用していない |
 | [WSL 集計例](wifi.md) | PASS | 合成データで成功8件・時間切れ1件・取消1件の集計と、記録なし・全件失敗時の出力を確認 |
-| 実機 | NOT_RUN | Windows での署名と導入、ローカルネットワークの許可、Bonjour 検出、ZR の番号照合、AP 復帰、本体情報、再接続10回と時間の実測が必要 |
+| 実機 | PARTIAL | カメラ AP への手入力で確認番号を表示。詳細は M02-AP-01 |
 
 [IPA 成果物](https://github.com/fluxrozin/nikosync/actions/runs/53073660682/artifacts/18374124344) の SHA-256 は `535b5137d27ac2a7e24862e451c903c765f5c441083b45585aec342a0dfa401f`。取得したファイルと GitHub の記録が一致。保持期限は 2027-01-15 02:12 UTC。
 
