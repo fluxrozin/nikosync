@@ -2,7 +2,7 @@
 
 [文書一覧](../README.md) · [試験計画](test-plan.md) · [実施状況と判定の定義](results.md)
 
-**カメラ AP の標準操作は実機で不合格。** 0.2.3 は再試験待ち。 ZR の FW、iPhone 機種、iOS は未記録。撮影モード別の対応は未確認。
+**カメラ AP で自動検出と新規登録後の自動復帰を確認し、再接続に15回連続で成功した。** ZR の FW、iPhone 機種、iOS は未記録。撮影モード別の対応は未確認。
 
 ## 接続方式とモード
 
@@ -23,6 +23,9 @@
 |---|---|---|---|---|---|---|---|---|---|
 | [M02-AP-01](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.0 (2) | Wi-Fi AP・初回登録・LV なし | FAIL | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 検索候補なし。IP 手入力で確認番号の表示まで到達 |
 | [M02-AP-02](results.md) | ZR・FW 不明／iPhone・OS 不明／接続画面は 0.2.1 相当 | Wi-Fi AP・初回照合・LV なし | FAIL | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 検索候補なし。承認に成功応答。承認後の接続確認は通信エラー |
+| [M02-AP-03](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・登録済み・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 前回の登録を残して自動検出と接続完了に成功 |
+| [M02-AP-04](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・新規登録直後・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 承認後の自動復帰に成功。AP 復帰待ち19.472秒、本体照合と情報読出し0.195秒 |
+| [M02-AP-05](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・再接続・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 再登録なしで15/15。直近10回の p95 は235ミリ秒。探索時間は別計測 |
 | 未実施 | ZR・詳細未記録 | Wi-Fi AP・Tether・OFF | NOT_RUN | 対象外 | NOT_RUN | NOT_RUN | JPEG・1カード | NOT_RUN | 最小確認の予定条件 |
 
 - **接続と復帰**は検出、承認、能力取得、再接続を区別する。USB は列挙、制御モード切替、抜き差し後の復帰も記録する。
