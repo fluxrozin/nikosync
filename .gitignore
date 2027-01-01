@@ -1,0 +1,60 @@
+# Xcode・SwiftPM の生成物と個人設定
+# 共有 scheme、プロジェクト設定、Package.resolved は Git で管理する。
+DerivedData/
+build/
+.build/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# アーカイブ・テスト結果・計測データ
+*.ipa
+*.xcarchive/
+*.dSYM/
+*.dSYM.zip
+*.xcresult/
+*.xctestrun
+*.profraw
+*.profdata
+*.trace/
+*.crash
+*.ips
+*.log
+
+# 署名・認証情報と端末固有の設定
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+Local.xcconfig
+Secrets.xcconfig
+*.local.xcconfig
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# 実機の原画像・動画・未匿名化ログはリポジトリ直下の .local/ に置く。
+# 許可済みのサンプル画像や匿名化済みの JSONL・CSV は個別に管理できる。
+/.local/
+*.[Nn][Ee][Ff]
+*.pcap
+*.pcapng
+
+# macOS・Windows・WSL とエディターの一時ファイル
+.DS_Store
+._*
+Thumbs.db
+[Dd]esktop.ini
+*:Zone.Identifier
+*.swp
+*.swo
+*~

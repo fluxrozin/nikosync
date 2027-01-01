@@ -1,0 +1,89 @@
+# 設計方針
+
+[文書一覧](README.md) · [写真管理とデータ保全](media.md) · [上流の参照先](references.md)
+
+M0 着手前の設計案。型名やモジュールの分割は例であり、アプリの実装や実機動作は未確認。
+
+## 環境と依存境界
+
+- 初期対応はiPhone、iOS 17以上を暫定下限とする。iPadの横長画面、縦横回転、Dynamic Type、VoiceOver、日英ローカライズに初期から備える。依存のSwift tools 6.0に対応するXcodeを選び、実際のXcode、Swift、SDK、OSの版を記録する。
+- Windows 11・WSL2 Ubuntu で開発する。GitHub Actions の macOS ランナー（GitHub 提供）で Simulator 試験と実機向けビルドを行い、未署名 IPA を成果物にする。手元の Mac は使わない。CI での IPA 生成、Windows での署名・導入、iPhone での起動を別々に確認する。[実機への導入方針と検証版の提案](development.md)を参照。
+- 制御はSwift Concurrency、表示はSwiftUI。必要な箇所だけUIKit、ImageIO、Core Image、Metal、Vision、Core ML、PhotoKitを使う。履歴・転送台帳は永続化し、SwiftDataまたはSQLite等を既存構成・障害復旧試験で選ぶ。大容量画像はファイルとして管理する。
+
+| 項目 | 基準 |
+|---|---|
+| 直接採用候補 | [OpenCine](https://github.com/erik-sutton95/OpenCine/tree/0a4d93f49f60c0473d78551e57caebb2ed84eab3) のSwiftPM製品 `OpenCineNikon` |
+| 動作・設計の参照 | [OpenZCine](https://github.com/erik-sutton95/OpenZCine/tree/f472d186bf79dfcb137d8f98926c4103e16676e9) と [固定版の指定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/opencine-pins.txt) |
+| 基盤の依存 | OpenCineCore、OpenCineMedia、OpenCineCameraVocabulary、OpenCineGyro、間接的にOpenCineMotion。追加の表示補助にOpenCineAppleを検討 |
+| 採用しない初期依存 | OpenZCine本体、OpenZCineCore、MonitorUI、ZIPFoundation、Sentry、Frame.io、外部配信、Android用製品、Nikon公式SDK |
+
+[OpenZCine の固定指定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/opencine-pins.txt)と照合した候補は次のとおり。
+
+| リポジトリ | 固定リビジョン | 用途 |
+|---|---|---|
+| OpenCine | `0a4d93f49f60c0473d78551e57caebb2ed84eab3` | SwiftPM で `https://github.com/erik-sutton95/OpenCine.git` と revision を指定し、OpenCineNikon のみを直接リンクする案 |
+| OpenZCine | `f472d186bf79dfcb137d8f98926c4103e16676e9` | 設計と動作例の参照用 |
+
+OpenCine の [Swift tools 指定と OS 下限](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L1-L57)、[製品宣言](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L99)、[Nikon ターゲット](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L308-L311)、[間接依存](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L286)を確認した。パッケージの iOS 下限は 17。アプリでの解決、公開 API の利用、リンク、同梱物は M0-1 で検証する。
+
+XcodeプロジェクトのPackage Dependenciesで同じURL・Revision・製品を指定してもよい。新規アプリは隣接するOpenZCineチェックアウトを必要としない構成を目指す。`Package.resolved` を管理対象にする。上流のmainを自動追従しない。APIが異なる場合は固定版の公開宣言を確認し、アダプター内で吸収する。固定版の不具合を理由に無断で全面フォークしない。更新候補は差分、ライセンス、回帰試験を比較する。
+
+## 制御とデータの流れ
+
+撮影セッションは接続を張り直しても継続できる。接続の世代が変わるたびに古い応答を無効にし、カードを再照合する。
+
+```mermaid
+flowchart TD
+    UI["SwiftUI"] --> APP["撮影セッションと操作状態"]
+    APP --> PORT["CameraService"]
+    PORT --> REAL["OpenCineNikon アダプター"]
+    PORT --> DEMO["仮想カメラ・匿名化した記録再生"]
+    REAL --> LINK["Wi-Fi または USB-C"]
+    PORT --> LV["ライブビュー表示"]
+    PORT --> EVT["撮影イベントとカード差分の照合"]
+    EVT --> LEDGER["カット情報と対象ファイルの保存予定を記録"]
+    LEDGER --> VIEW["最新写真の表示・解析"]
+    LEDGER --> SAVE["永続転送キュー"]
+    SAVE --> STORE["端末内ファイルの検証・確定と台帳更新"]
+    STORE --> OUT["保存先別の書き出し"]
+```
+
+保存予定の記録後はレビューと転送を独立させる。原本の転送完了を待たずに表示を開始し、表示の取り消しは保存に伝えない。
+
+| 境界 | 責務 |
+|---|---|
+| CameraService | 接続、切断、能力、プロパティ、ライブビュー、撮影、イベント、記録媒体、部分読取を独自型で公開。実機、デモ、匿名化した記録再生を差し替え可能にする |
+| ConnectionCoordinator | 接続先、ペアリング、許可、接続世代、復帰、タイムアウト、明示切断の管理。1ボディに接続を多重生成しない |
+| CommandScheduler | 共有PTPセッションの優先順位と処理量を制御する。上流の直列化・イベント管理と競合する第2の通信ループを作らない |
+| LiveViewPipeline | JPEGとヘッダーの取得、最新フレーム優先のデコード、座標変換、描画、遅延・停止監視 |
+| CaptureCoordinator | 設定の読戻し、AF・撮影・録画の状態、押下と解放、指令の実行結果と実際の記録の対応付け |
+| MediaReconciler | カードごとの初期一覧、イベント取り込み、差分照合、RAWペア・連写・バックアップの関係付け |
+| ReviewPipeline | サムネイル、プレビュー、高精細切り出し、追従・固定表示。遅れて届いた旧画面を破棄する |
+| TransferQueue / LibraryStore | ファイル単位の予定、再試行、部分転送、永続化、書き出し、容量と復旧。表示のキャンセルに巻き込まない |
+| Analysis / Diagnostics | 端末内解析、負荷制御、匿名化した構造化ログ、計測と集計。解析不能でもシャッターは使える |
+
+名前は設計例。M0は少数のターゲットとテスト可能な境界から始める。UI更新はMainActor、通信状態・転送の共有状態はactor等で所有者を決める。画像デコード・解析・ファイルI/Oでメインスレッドを塞がない。接続世代が古いコールバックは新しいセッションに反映しない。
+
+## 接続状態と復帰
+
+1. 未接続から探索・選択、許可・承認、接続中、能力取得を経て利用可能にする。拒否、取消、Busy、通信失敗、カードなしを区別する。
+2. スリープ、圏外、背面移行、切断で中断したら転送状態を保持し、映像と解析を停止する。待機時間に上限を設け、手動切断時は自動再接続を止める。
+3. 復帰時はボディとプロファイルを照合し、能力を再取得する。別ボディ・別カード・列挙失敗を区別し、同一性が確認できた対象のみ再開する。元の基準一覧と照合し、中断中の新着を回収する。
+
+### Wi-Fi
+
+ZR の［PCと接続］からカメラ AP と［カメラコントロールモード］を試す。[ニコンの説明](https://onlinemanual.nikonimglib.com/zr/ja/09-09-06.html)は PC 向けで、NikoSync での動作は M0-2 で確認する。PTP/IP、TCP 15740、Bonjour `_ptp._tcp` を基準に上流の探索を優先する。再接続で GUID を維持し、IP 単独で相手を判定しない。承認時の AP 再起動後に再接続できることを確かめる。
+
+### USB-C
+
+ImageCaptureCore とデータ通信用ケーブルで MTP/PTP を試す。[ZR の USB 設定](https://onlinemanual.nikonimglib.com/zr/ja/09-09-10.html)の［iPhone］は NX MobileAir 用で、内蔵通信や給電に制約がある。NikoSync の必須設定とはしない。USB ストリーミング（UVC/UAC）は別経路。制御モード切替が本体操作に及ぼす影響は M0-8 で確認する。
+
+## 共有セッションの制約
+
+- **イベントの読出しは1か所。** 上流のポーリングと競合させない。LV 停止中にも読めるか、LV 開始・停止時に読み手が二重にならないかを M0-5 で検証する。空応答だけでは同期完了にできない。[表示と保存を分ける根拠](references.md)を参照。
+- **撮影指令は結果を照合。** 押下・解放と記録の有無を追跡する。応答消失時は状態を取得し、無条件に再送しない。取消・画面遷移・中断時にはアプリが始めた操作だけ安全に終了を試みる。判定不能なら本体での確認を促す。
+- **通信の優先順位は分割境界で反映。** 停止・解除・レリーズを優先し、進行中の PTP 処理を強制中断しない。イベント照合と転送が長時間待たされていないか監視する。詳細は[製品要件 L01〜L05](requirements.md)を参照。
+
+## 未決事項
+
+M0-1 で依存解決と必要権限、M0-4〜6 で本体操作・イベント・画像の取得経路、M0-7〜9 でカードの識別、分割読取と再開の可否を判断する。永続化方式は強制終了からの復旧試験を踏まえて選ぶ。描画・熱・電池の調整値は M0-3、10 の結果で見直す。
