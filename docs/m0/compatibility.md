@@ -4,7 +4,7 @@
 
 **カメラ AP で自動検出と新規登録後の自動復帰を確認し、再接続に15回連続で成功した。** ZR の FW、iPhone 機種、iOS は未記録。撮影モード別の対応は未確認。
 
-[M0-3 のライブビュー試験](live-view.md)は実機未実施。ライブビュー表示だけでは撮影モード全体の対応を判定しない。
+[M0-3 のライブビュー試験](live-view.md)ではサイズ「中」・圧縮「標準」で15分以上の描画と正常停止を確認した。別の試行で ZR 本体の操作中に通信断が発生したため、撮影・AF・録画操作との共存は未判定。
 
 ## 接続方式とモード
 
@@ -28,6 +28,10 @@
 | [M02-AP-03](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・登録済み・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 前回の登録を残して自動検出と接続完了に成功 |
 | [M02-AP-04](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・新規登録直後・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 承認後の自動復帰に成功。AP 復帰待ち19.472秒、本体照合と情報読出し0.195秒 |
 | [M02-AP-05](results.md) | ZR・FW 不明／iPhone・OS 不明／0.2.3 (5) | Wi-Fi AP・再接続・LV なし | PASS | 対象外 | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 再登録なしで15/15。直近10回の p95 は235ミリ秒。探索時間は別計測 |
+| [M03-AP-01](results.md) | ZR・FW 不明／iPhone・OS 不明／0.3.0 (7) | Wi-Fi AP・LV 中・標準 | 対象外 | PARTIAL | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 640×424、22.031秒、平均描画29.23 fps |
+| [M03-AP-02](results.md) | ZR・FW 不明／iPhone・OS 不明／0.3.0 (7) | Wi-Fi AP・LV 中・標準 | 対象外 | PARTIAL | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 640×424、40.899秒、平均描画27.80 fps |
+| [M03-AP-03](results.md) | ZR・FW 不明／iPhone・OS 不明／0.3.1 (8) | Wi-Fi AP・LV 中・標準 | PARTIAL | FAIL（15分未達） | 未判定 | NOT_RUN | 不明 | NOT_RUN | 640×424、平均27.93 fps。開始13分29秒で本体操作中に通信断。登録を残して手動再接続 |
+| [M03-AP-04](results.md) | ZR・FW 不明／iPhone・OS 不明／0.3.1 (8) | Wi-Fi AP・LV 中・標準 | 手動復帰後 | PASS（15分表示） | NOT_RUN | NOT_RUN | 不明 | NOT_RUN | 640×424、初描画から15分42秒、平均28.37 fps。正常停止。被写体から表示までの遅延は未測定 |
 | 未実施 | ZR・詳細未記録 | Wi-Fi AP・Tether・OFF | NOT_RUN | 対象外 | NOT_RUN | NOT_RUN | JPEG・1カード | NOT_RUN | 最小確認の予定条件 |
 
 - **接続と復帰**は検出、承認、能力取得、再接続を区別する。USB は列挙、制御モード切替、抜き差し後の復帰も記録する。
