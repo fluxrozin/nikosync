@@ -12,6 +12,26 @@ struct FocusGrid: Equatable {
         let y: UInt32
     }
 
+    // Only use the camera's actual, stable, single AF area as feedback.
+    // Work in camera units so that fill and phone rotation do not change
+    // how far we move. Never chase a distant box or adjust an in-box tap.
+    struct Area: Equatable {
+        let x, y, width, height: Int
+
+        func correction(for tap: Point, on grid: FocusGrid) -> Point? {
+            let targetX = Int(tap.x), targetY = Int(tap.y)
+            let dx = targetX - x, dy = targetY - y
+            guard width > 1, height > 1, abs(dx) * 2 <= width * 3, abs(dy) * 2 <= height * 3,
+                  abs(dx) * 2 > width || abs(dy) * 2 > height else { return nil }
+            func adjust(_ delta: Int, _ extent: Int) -> Int {
+                abs(delta) * 2 <= extent ? 0 : delta.signum() * (extent / 2)
+            }
+            let newX = targetX + adjust(dx, width), newY = targetY + adjust(dy, height)
+            guard (0..<grid.width).contains(newX), (0..<grid.height).contains(newY) else { return nil }
+            return Point(x: UInt32(newX), y: UInt32(newY))
+        }
+    }
+
     // Project both corners of a camera box through the same crop as the JPEG.
     func position(x: CGFloat, y: CGFloat, in rect: CGRect) -> CGPoint {
         let a = x / CGFloat(width), b = y / CGFloat(height)
@@ -50,6 +70,23 @@ struct FocusViewport: Equatable {
     let bounds: CGRect
     let image: CGRect
     let fill: Bool
+
+    struct Tap: Codable {
+        let landscape, fill, hiddenControls: Bool
+        let rotation, column, row: Int
+    }
+
+    func describe(_ point: FocusGrid.Point, hiddenControls: Bool) -> Tap {
+        let p = grid.position(x: CGFloat(point.x), y: CGFloat(point.y), in: image)
+        let visible = bounds.intersection(image)
+        func third(_ distance: CGFloat, _ length: CGFloat) -> Int {
+            guard length > 0, distance.isFinite else { return 1 }
+            return min(2, max(0, Int(3 * distance / length)))
+        }
+        return Tap(landscape: bounds.width > bounds.height, fill: fill, hiddenControls: hiddenControls,
+                   rotation: grid.rotation, column: third(p.x - visible.minX, visible.width),
+                   row: third(p.y - visible.minY, visible.height))
+    }
 
     func point(_ tap: CGPoint, bounds current: CGRect, fill currentFill: Bool) -> FocusGrid.Point? {
         guard bounds == current, fill == currentFill, bounds.contains(tap) else { return nil }

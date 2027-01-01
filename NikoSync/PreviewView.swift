@@ -4,10 +4,12 @@ import UIKit
 
 // UIKit coalesces setNeedsDisplay calls. Only the newest decoded picture is
 // retained. Count a frame after drawing, never on a timer or SwiftUI update.
-final class PreviewCanvas: UIView {
+final class PreviewCanvas: UIView, UIGestureRecognizerDelegate {
     weak var preview: LivePreview?
     var fill = false { didSet { if oldValue != fill { setNeedsDisplay() } } }
-    var reveal: (() -> Void)?
+    var hiddenControls = false
+    var toggleControls: (() -> Void)?
+    private var touchStart: (view: FocusViewport, point: CGPoint)?
     private var shown: FocusViewport?
     private var target: (view: FocusViewport, point: FocusGrid.Point)?
     private var clearTarget: Task<Void, Never>?
@@ -24,11 +26,56 @@ final class PreviewCanvas: UIView {
         preview?.layout(landscape: bounds.width > bounds.height)
     }
 
+    func installGestures() {
+        let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        let double = UITapGestureRecognizer(target: self, action: #selector(toggleBars))
+        double.numberOfTapsRequired = 2
+        single.delegate = self
+        single.require(toFail: double)
+        addGestureRecognizer(single)
+        addGestureRecognizer(double)
+    }
+
+    // Freeze the touch-down position and layout before UIKit disambiguates
+    // a single tap from the gesture that reveals the controls.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touchStart = shown.map { ($0, touch.location(in: self)) }
+        return true
+    }
+
+    @objc func toggleBars() {
+        touchStart = nil
+        toggleControls?()
+    }
+
     @objc func tapped(_ gesture: UITapGestureRecognizer) {
-        guard let controls = preview?.controls, controls.touchEnabled else { reveal?(); return }
-        guard showFocus, let view = shown,
-              let point = view.point(gesture.location(in: self), bounds: bounds, fill: fill) else { return }
-        if controls.request(.focus, point: point, displayed: view.grid, viewport: view) {
+        defer { touchStart = nil }
+        guard let controls = preview?.controls else { return }
+        guard showFocus, controls.touchEnabled, controls.recording != true else {
+            if hiddenControls { toggleBars() }
+            return
+        }
+        guard let (view, location) = touchStart, shown == view,
+              let point = view.point(location, bounds: bounds, fill: fill) else {
+            controls.showFocusNotice("映像内の位置をもう一度タップしてください")
+            return
+        }
+        let began = ContinuousClock.now
+        Task { [weak self] in
+            await controls.finishFocusPoll()
+            guard let self, self.showFocus, controls.touchEnabled else { return }
+            guard self.shown == view, self.bounds == view.bounds, self.fill == view.fill,
+                  milliseconds(since: began) < 500 else {
+                controls.showFocusNotice("表示が変わりました。もう一度タップしてください")
+                return
+            }
+            self.focus(at: point, view: view, controls: controls)
+        }
+    }
+
+    private func focus(at point: FocusGrid.Point, view: FocusViewport, controls: CameraControls) {
+        if controls.request(.focus, point: point, displayed: view.grid, viewport: view,
+                            hiddenControls: hiddenControls) {
             target = (view, point)
             clearTarget?.cancel()
             clearTarget = Task { [weak self] in
@@ -37,6 +84,8 @@ final class PreviewCanvas: UIView {
                 self?.setNeedsDisplay()
             }
             setNeedsDisplay()
+        } else {
+            controls.showFocusNotice(controls.working ? "処理中です。もう一度タップしてください" : "AF 位置を指定できません")
         }
     }
 
@@ -103,14 +152,15 @@ private struct LiveSurface: UIViewRepresentable {
     let preview: LivePreview
     let fill: Bool
     let showFocus: Bool
-    let reveal: () -> Void
+    let hiddenControls: Bool
+    let toggleControls: () -> Void
 
     func makeUIView(context: Context) -> PreviewCanvas {
         let canvas = PreviewCanvas()
         canvas.contentMode = .redraw
         canvas.backgroundColor = .black
         canvas.preview = preview
-        canvas.addGestureRecognizer(UITapGestureRecognizer(target: canvas, action: #selector(PreviewCanvas.tapped(_:))))
+        canvas.installGestures()
         preview.redraw = { [weak canvas] in canvas?.setNeedsDisplay() }
         return canvas
     }
@@ -118,7 +168,8 @@ private struct LiveSurface: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewCanvas, context: Context) {
         uiView.fill = fill
         uiView.showFocus = showFocus
-        uiView.reveal = reveal
+        uiView.hiddenControls = hiddenControls
+        uiView.toggleControls = toggleControls
     }
 }
 
@@ -165,11 +216,11 @@ struct PreviewView: View {
             Color.black.ignoresSafeArea()
             if preview.active {
                 LiveSurface(preview: preview, fill: fill,
-                            showFocus: controls.touchEnabled && controls.recording != true) {
-                    if clean { clean = false }
-                }
+                            showFocus: controls.touchEnabled && controls.recording != true,
+                            hiddenControls: clean, toggleControls: toggleControls)
                 .ignoresSafeArea()
                 .accessibilityLabel("Nikon ZR のライブ映像")
+                .accessibilityAction(named: Text(clean ? "操作欄を表示" : "操作欄を隠す")) { toggleControls() }
                 if !clean {
                     VStack(spacing: 0) {
                         header
@@ -178,6 +229,15 @@ struct PreviewView: View {
                     }
                 }
                 state.allowsHitTesting(false)
+                if let message = controls.focusNotice {
+                    Text(message)
+                        .font(.callout.weight(.medium)).multilineTextAlignment(.center)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.black.opacity(0.8), in: Capsule())
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .padding(.top, clean ? 12 : 54)
+                        .allowsHitTesting(false)
+                }
             } else {
                 VStack(spacing: 0) {
                     header
@@ -201,6 +261,16 @@ struct PreviewView: View {
         .onDisappear { preview.stop() }
     }
 
+    private func toggleControls() {
+        clean.toggle()
+        if clean {
+            controls.showFocusNotice(controls.touchEnabled && controls.recording != true
+                ? "タップで AF ・ ダブルタップで操作欄を表示" : "タップで操作欄を表示")
+        } else {
+            controls.showFocusNotice(nil)
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 6) {
             Button { preview.stop(); dismiss() } label: {
@@ -219,10 +289,10 @@ struct PreviewView: View {
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(fill ? "全体表示に戻す" : "画面いっぱいに表示")
-                Button { controls.touchEnabled = false; clean = true } label: {
+                Button(action: toggleControls) {
                     Image(systemName: "eye.slash").frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("操作欄を隠す。タップで戻る")
+                .accessibilityLabel("操作欄を隠す。ダブルタップで戻る")
                 Button("停止") { preview.stop() }
                     .buttonStyle(.bordered).tint(.orange)
                     .disabled(preview.phase == .stopping || controls.working)
@@ -319,7 +389,7 @@ struct PreviewView: View {
     private var modeHint: String {
         switch controls.mode {
         case .tether: return "本体優先。まず映像を開始せずに本体操作を確認します。ライブビュー併用時は本体の操作が制限される場合があります。"
-        case .remote: return "黄丸はタップ直後の位置です。実線は ZR の主AF枠、白い破線は選択中の被写体枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
+        case .remote: return "タッチAFをオンにすると操作欄を隠しても映像をタップできます。ダブルタップで操作欄を切り替えます。黄丸はタップ位置、実線は ZR の主AF枠、白い破線は被写体枠です。緑は合焦、橙は未合焦、白は不明、青は駆動中です。"
         case .monitor: return "本体操作と映像確認用です。アプリから撮影や AF を行いません。"
         }
     }

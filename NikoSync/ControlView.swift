@@ -114,8 +114,14 @@ private extension ControlRecord {
         var parts = [title, outcome.rawValue]
         if action == .focus {
             if let afMode { parts.append(afMode) }
+            if let afTap {
+                parts.append(afTap.landscape ? "横" : "縦")
+                if afTap.hiddenControls { parts.append("操作欄なし") }
+            }
             if let ackMS { parts.append("位置受理 \(ackMS) ms") }
+            if let afCorrectionMS { parts.append("位置補正 \(afCorrectionMS) ms") }
             if let afDriveMS { parts.append("駆動受理 \(afDriveMS) ms") }
+            if afBoxCount == 0 { parts.append("枠なし") }
             if let afOffset {
                 parts.append("枠中心との差 \(afOffset.dxPt), \(afOffset.dyPt) pt")
             }

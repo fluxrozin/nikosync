@@ -35,6 +35,13 @@ private actor CameraScript {
         frame.replaceSubrange(16..<20, with: [0x17, 0x70, 0x0F, 0xA0])
     }
     var focusX: UInt32?
+    var areaBias = 0
+    func simulateAreaBias() {
+        frame[839] = 0
+        frame.replaceSubrange(48..<56, with: [0,100,0,80,0x0B,0xB8,0x07,0xD0])
+        areaBias = -70
+    }
+    func previousFocusMissed() { completion = [0xA002] }
     var captureSorts: [UInt32] = []
     var mediaCapture = false
     func advertiseMediaCapture() { mediaCapture = true }
@@ -132,7 +139,13 @@ private actor CameraScript {
             if op == .initiateCaptureRecInMedia { captureSorts.append(key) }
             completion = nextCompletion
             nextCompletion = []
-        case .changeAfArea: focusX = key
+        case .changeAfArea:
+            focusX = key
+            if areaBias != 0 {
+                let x = Int(key) + areaBias
+                frame[52] = UInt8(x >> 8)
+                frame[53] = UInt8(truncatingIfNeeded: x)
+            }
         case .deviceReady:
             if !completion.isEmpty {
                 let code = completion.removeFirst()
@@ -843,6 +856,67 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { !preview.active }
     }
 
+    func testHiddenLandscapeTapCorrectsStableMissOnceBeforeSingleDrive() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        await script.simulateAreaBias()
+        preview.controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        let grid = try XCTUnwrap(preview.picture?.grid)
+        let rect = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let view = FocusViewport(grid: grid, bounds: rect, image: rect, fill: false)
+        preview.controls.touchEnabled = true
+        await script.previousFocusMissed()
+        XCTAssertTrue(preview.controls.request(.focus, point: .init(x: 4200, y: 2000),
+                                               displayed: grid, viewport: view, hiddenControls: true))
+        try await waitFor(model) { preview.controls.history.first?.afOffset != nil }
+        let row = try XCTUnwrap(preview.controls.history.first)
+        XCTAssertEqual(row.outcome, .moved)
+        XCTAssertEqual(row.afTap?.hiddenControls, true)
+        XCTAssertEqual(row.afBeforeCorrection?.dxPt, -7)
+        XCTAssertEqual(row.afBeforeCorrection?.inside, false)
+        XCTAssertNotNil(row.afCorrectionMS)
+        XCTAssertEqual(row.afOffset?.dxPt, -2)
+        XCTAssertEqual(row.afOffset?.inside, true)
+        let x = await script.focusX
+        XCTAssertEqual(x, 4250)
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .changeAfArea || $0 == .afDrive },
+                       [.changeAfArea, .changeAfArea, .afDrive])
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
+    func testNewTapCanReplaceOnlyAnAFCompletionWait() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        let controls = preview.controls
+        await script.configurePhoto(drive: 1)
+        await script.enableAF()
+        await script.simulateCompletion(Array(repeating: 0x2019, count: 100))
+        controls.select(.remote)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        controls.touchEnabled = true
+        let grid = try XCTUnwrap(preview.picture?.grid)
+        XCTAssertTrue(controls.request(.focus, point: .init(x: 1500, y: 1000), displayed: grid))
+        await controls.drain()
+        XCTAssertFalse(controls.request(.release))
+        try await waitFor(model) {
+            controls.request(.focus, point: .init(x: 3000, y: 2000), displayed: grid)
+        }
+        try await waitFor(model) { !controls.working }
+        XCTAssertEqual(controls.history.prefix(2).map(\.outcome), [.moved, .superseded])
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .afDrive }.count, 2)
+        XCTAssertFalse(ops.contains(.initiateCapture))
+        model.disconnect()
+        try await waitFor(model) { !preview.active }
+    }
+
     func testAFOffsetUsesPrimaryAreaEvenWhenAnotherSubjectIsSelected() async throws {
         let (script, model) = try await previewFixture()
         let preview = model.preview
@@ -862,6 +936,7 @@ final class ConnectionTests: XCTestCase {
                                                displayed: grid, viewport: view))
         try await waitFor(model) { preview.controls.history.first?.afOffset != nil }
         let offset = try XCTUnwrap(preview.controls.history.first?.afOffset)
+        XCTAssertNil(preview.controls.history.first?.afCorrectionMS)
         XCTAssertTrue(offset.landscape && offset.inside)
         XCTAssertEqual(offset.boxCount, 2)
         XCTAssertEqual(offset.dxPt, 3)

@@ -2,6 +2,42 @@ import XCTest
 @testable import NikoSync
 
 final class ControlPolicyTests: XCTestCase {
+    func testNudgeOnlyAMissedAxisAndNeverCorrectFarOrPastSensorEdge() {
+        let grid = FocusGrid(width: 6000, height: 4000, rotation: 0)
+        let box = FocusGrid.Area(x: 3000, y: 2000, width: 200, height: 100)
+        XCTAssertNil(box.correction(for: .init(x: 3100, y: 1950), on: grid))
+        XCTAssertNil(box.correction(for: .init(x: 5000, y: 2000), on: grid))
+        XCTAssertEqual(box.correction(for: .init(x: 3170, y: 2025), on: grid), .init(x: 3270, y: 2025))
+        XCTAssertEqual(box.correction(for: .init(x: 3000, y: 1920), on: grid), .init(x: 3000, y: 1870))
+        let edge = FocusGrid.Area(x: 150, y: 2000, width: 200, height: 100)
+        XCTAssertNil(edge.correction(for: .init(x: 8, y: 2000), on: grid))
+    }
+
+    func testHiddenControlsAllowAllFourVisibleCornersInFitAndFill() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 852, height: 393)
+        for fill in [true, false] {
+            for angle in [0, 90, -90, 180] {
+                let grid = FocusGrid(width: 6048, height: 4000, rotation: angle)
+                let size = abs(angle) == 90 ? CGSize(width: 424, height: 640) : CGSize(width: 640, height: 424)
+                let image = PreviewLayout.rect(for: size, in: bounds, fill: fill)
+                let view = FocusViewport(grid: grid, bounds: bounds, image: image, fill: fill)
+                let visible = image.intersection(bounds).insetBy(dx: 5, dy: 5)
+                for x in [visible.minX, visible.maxX] {
+                    for y in [visible.minY, visible.maxY] {
+                        let p = try XCTUnwrap(view.point(.init(x: x, y: y), bounds: bounds, fill: fill))
+                        let tap = view.describe(p, hiddenControls: true)
+                        XCTAssertTrue(tap.landscape && tap.hiddenControls)
+                        XCTAssertEqual(tap.column, x == visible.minX ? 0 : 2)
+                        XCTAssertEqual(tap.row, y == visible.minY ? 0 : 2)
+                        let result = grid.position(x: CGFloat(p.x), y: CGFloat(p.y), in: image)
+                        XCTAssertEqual(result.x, x, accuracy: 0.2)
+                        XCTAssertEqual(result.y, y, accuracy: 0.2)
+                    }
+                }
+            }
+        }
+    }
+
     func testLandscapePhoneKeepsOffsetsInScreenAxesWhenCameraTurnsLeft() {
         let grid = FocusGrid(width: 6000, height: 4000, rotation: -90)
         let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
