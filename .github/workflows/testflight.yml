@@ -1,0 +1,173 @@
+# Signs the app for distribution and, only when asked, sends it to App Store Connect.
+# docs/release.md lists the secrets. The repository and its logs are public, so the
+# signed IPA and the build logs are never kept as artifacts.
+name: TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Send the build to App Store Connect after signing and checking it
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: testflight
+
+jobs:
+  sign:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require tested code from main
+        if: inputs.upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Only main can be uploaded"; exit 1; }
+          passed=$(gh run list --workflow ios.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          [ "$passed" -gt 0 ] || { echo "::error::The iOS workflow has not passed for this commit"; exit 1; }
+      - name: Select Xcode
+        run: bash scripts/select-xcode.sh
+      - name: Resolve and verify OpenCine
+        run: bash scripts/ios.sh resolve
+      - name: Prepare signing
+        env:
+          DIST_P12_BASE64: ${{ secrets.DIST_P12_BASE64 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          APP_PROFILE_BASE64: ${{ secrets.APP_PROFILE_BASE64 }}
+        run: |
+          for name in DIST_P12_BASE64 DIST_P12_PASSWORD APP_PROFILE_BASE64; do
+            [ -n "${!name}" ] || { echo "::error::Missing secret: $name"; exit 1; }
+          done
+
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          echo -n "$DIST_P12_BASE64" | base64 --decode -o "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/dist.p12" -P "$DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain" > /dev/null 2>&1 ||
+            { echo "::error::The certificate could not be imported. Check DIST_P12_BASE64 and DIST_P12_PASSWORD"; exit 1; }
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychain -d user -s "$keychain"
+
+          # The certificate is named after its owner, so hide that from the public log.
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(.*\)".*/\1/p' | head -1)
+          [ -n "$identity" ] || { echo "::error::No valid signing certificate in DIST_P12_BASE64"; exit 1; }
+          echo "::add-mask::$identity"
+          owner=${identity#*: }
+          echo "::add-mask::${owner% (*}"
+
+          echo -n "$APP_PROFILE_BASE64" | base64 --decode -o "$RUNNER_TEMP/app.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/app.mobileprovision" -o "$RUNNER_TEMP/profile.plist"
+          read_profile() { /usr/libexec/PlistBuddy -c "Print :$1" "$RUNNER_TEMP/profile.plist"; }
+          team=$(read_profile TeamIdentifier:0)
+          echo "::add-mask::$team"
+          prefix=$(read_profile ApplicationIdentifierPrefix:0)
+          [ "$(read_profile Entitlements:application-identifier)" = "$prefix.com.nikosync.app" ] ||
+            { echo "::error::The profile is not for com.nikosync.app"; exit 1; }
+          profile=$(read_profile UUID)
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          mv "$RUNNER_TEMP/app.mobileprovision" "$profiles/$profile.mobileprovision"
+
+          # These settings reach every target, and a package must not get a profile, so look it up by target name.
+          # The same build number cannot be sent twice, so a rerun gets a new one too.
+          cat > "$RUNNER_TEMP/signing.xcconfig" <<XCCONFIG
+          CODE_SIGN_STYLE = Manual
+          DEVELOPMENT_TEAM = $team
+          CODE_SIGN_IDENTITY = Apple Distribution
+          PROFILE_FOR_NikoSync = $profile
+          PROVISIONING_PROFILE_SPECIFIER = \$(PROFILE_FOR_\$(TARGET_NAME))
+          CURRENT_PROJECT_VERSION = $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT
+          XCCONFIG
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>teamID</key><string>$team</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict><key>com.nikosync.app</key><string>$profile</string></dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$RUNNER_TEMP/ExportOptions.plist"
+      - name: Archive
+        run: |
+          xcodebuild archive -project NikoSync.xcodeproj -scheme NikoSync -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/NikoSync.xcarchive" \
+            -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/packages \
+            -disableAutomaticPackageResolution \
+            -xcconfig "$RUNNER_TEMP/signing.xcconfig" > "$RUNNER_TEMP/archive.log" 2>&1 || {
+              # The log names the signer, so report only the kind of failure.
+              reason="build configuration"
+              if grep -qiE 'error:.*(provisioning|profile)' "$RUNNER_TEMP/archive.log"; then reason="provisioning profile"
+              elif grep -qiE 'error:.*(signing|certificate|entitlement)' "$RUNNER_TEMP/archive.log"; then reason="signing"
+              elif grep -qE '\.swift:[0-9]+:[0-9]+: error:' "$RUNNER_TEMP/archive.log"; then
+                reason=$(grep -oE '[[:alnum:]_+-]+\.swift:[0-9]+:[0-9]+: error:' "$RUNNER_TEMP/archive.log" | head -1)
+              fi
+              echo "::error::Archive failed ($reason)"
+              exit 1
+            }
+      - name: Export the IPA
+        run: |
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/NikoSync.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            > "$RUNNER_TEMP/export.log" 2>&1 || { echo "::error::IPA export failed"; exit 1; }
+          mv "$RUNNER_TEMP"/export/*.ipa "$RUNNER_TEMP/NikoSync.ipa"
+      - name: Check the IPA
+        run: |
+          python3 scripts/verify_ipa.py --signed "$RUNNER_TEMP/NikoSync.ipa"
+          unzip -q "$RUNNER_TEMP/NikoSync.ipa" -d "$RUNNER_TEMP/ipa"
+          app="$RUNNER_TEMP/ipa/Payload/NikoSync.app"
+          codesign --verify --deep --strict "$app"
+          build=$(plutil -extract CFBundleVersion raw "$app/Info.plist")
+          [ "$build" = "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" ] || { echo "::error::Wrong build number: $build"; exit 1; }
+          echo "Signed $(plutil -extract CFBundleShortVersionString raw "$app/Info.plist") ($build)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload to App Store Connect
+        if: inputs.upload
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          for name in ASC_KEY_P8 ASC_KEY_ID ASC_ISSUER_ID; do
+            [ -n "${!name}" ] || { echo "::error::Missing secret: $name"; exit 1; }
+          done
+          key="$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          mkdir -p "$(dirname "$key")"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$ASC_KEY_P8" > "$key")
+          # altool can exit with 0 after a failure, so look for its success message as well.
+          log="$RUNNER_TEMP/upload.log"
+          if ! xcrun altool --upload-app -t ios -f "$RUNNER_TEMP/NikoSync.ipa" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" > "$log" 2>&1 ||
+            ! grep -qiE 'UPLOAD SUCCEEDED|No errors uploading' "$log"; then
+            # Apple's validation codes say what is wrong without naming the account.
+            codes=$(grep -oE 'ITMS-[0-9]+|\([0-9]{5}\)' "$log" | sort -u | tr '\n' ' ' || true)
+            echo "::error::The upload did not report success. ${codes:-No validation code}"
+            exit 1
+          fi
+          echo "Uploaded to App Store Connect" >> "$GITHUB_STEP_SUMMARY"
+      - name: Delete the signing files
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/app.mobileprovision" "$RUNNER_TEMP/profile.plist" \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"

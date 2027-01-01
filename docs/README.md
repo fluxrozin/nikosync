@@ -41,6 +41,6 @@ M0-2 のビルド5で自動検出と新規登録直後の自動復帰を確認�
 | 日本語の読み方 | ニコシンク | 読み方を示す場面で使用 |
 | Xcodeプロジェクト・アプリターゲット・共有スキーム | `NikoSync` | M0-1 で使用 |
 | GitHubリポジトリ名 | `nikosync` | [fluxrozin/nikosync](https://github.com/fluxrozin/nikosync) |
-| Bundle ID | `com.fluxrozin.nikosync` | 未署名ビルドの識別子。端末導入時の署名設定は未確認 |
+| Bundle ID | `com.nikosync.app` | 2027-01-02 に `com.fluxrozin.nikosync` から変更。[TestFlight の登録内容](release.md)を参照 |
 
 製品版の公開主体、配布方法、価格は未決定。製品名の決定と、App Storeでの名称取得・商標確認は別に扱う。

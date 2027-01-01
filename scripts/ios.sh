@@ -51,10 +51,10 @@ import json, sys
 devices = json.load(sys.stdin)["devices"]
 for runtime in sorted(devices, reverse=True):
     for device in devices[runtime]:
-        if ".iOS-" in runtime and device["name"].startswith("iPhone"):
+        if ".iOS-" in runtime and device["name"] == "iPhone 17":
             print(device["udid"])
             sys.exit(0)
-sys.exit("No available iPhone Simulator")
+sys.exit("No available iPhone 17 Simulator")
 ')
     xcodebuild "${common[@]}" -disableAutomaticPackageResolution -configuration Debug \
       -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
