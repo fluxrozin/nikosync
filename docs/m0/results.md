@@ -2,13 +2,13 @@
 
 [文書一覧](../README.md) · [試験手順・合格条件・性能目標](test-plan.md) · [互換性表](compatibility.md)
 
-**全10項目が未実施。** 検証アプリは未実装で、実行日、対象ビルド、実測値、証跡はまだない。上流の CI やソースの読解結果はこの表に加算しない。
+**M0-1 で実機向け未署名 IPA を生成。** iPhone への署名・導入と ZR での撮影は未確認。上流の CI やソースの読解結果はこの表に加算しない。
 
 ## 実施状況
 
 | ID | 試験 | 機能 | 性能 | 最初に残す証跡 |
 |---|---|---|---|---|
-| M0-1 | 依存・ビルド | NOT_RUN | — | 解決 SHA、実機経路のリンク、Simulator、未署名 IPA と同梱物、Windows での署名・導入、起動、更新後のデータ保持 |
+| M0-1 | 依存・ビルド | PASS（未署名 IPA まで） | — | [Actions #1](https://github.com/fluxrozin/nikosync/actions/runs/53071674981) と下記の工程別記録 |
 | M0-2 | Wi-Fi 接続 | NOT_RUN | NOT_RUN | 初回承認、再接続10回の成否と所要時間、誤接続 |
 | M0-3 | LV | NOT_RUN | NOT_RUN | 15分の受信・描画、寸法、停止・復帰、遅延の測定起点 |
 | M0-4 | 操作の共存 | NOT_RUN | NOT_RUN | 本体操作・アプリ操作の可否、設定差分、応答時間 |
@@ -28,6 +28,23 @@
 | FAIL | 実施して基準未達 |
 | PARTIAL | 条件付きで成立。成立範囲と制約を併記 |
 | PASS | 記録した条件で該当基準を満たした |
+
+## M0-1 実行記録
+
+2027-01-01 01:49 UTC に [コミット f0b8fd8](https://github.com/fluxrozin/nikosync/commit/f0b8fd867e549d8a57e80da9b49fbb08eda667e9) から実行。[実行 ID 53071674981 のジョブログ](https://github.com/fluxrozin/nikosync/actions/runs/53071674981/job/164340390490) に各工程の出力を記録。対象は NikoSync 0.1.0（ビルド 1）、Bundle ID は `com.fluxrozin.nikosync`。
+
+実行環境は macos-26（イメージ 20261215.0569.1）、macOS 26.7.3、Xcode 26.6（17F113）、Swift 6.3.3、iPhoneOS SDK 26.5。
+
+| 工程 | 判定 | 確認内容 |
+|---|---|---|
+| クリーンな依存解決 | PASS | OpenCine `0a4d93f49f60c0473d78551e57caebb2ed84eab3` と依存ロックが一致。LICENSE・NOTICE は上流原文と一致 |
+| 実機向けビルド | PASS | iPhoneOS、arm64、最低 iOS 17.0。実行ファイルに NativeCameraSession と PTPObjectTransferCursor の参照を確認 |
+| IPA の取得と再検査 | PASS | 3,751,510 バイト。署名用のロードコマンド・プロファイル・権限説明キーなし。アイコンとライセンス文書を収録。不要な SDK・第三者 LUT は検出されず |
+| Simulator 起動・XCTest | PASS | iPhone 17 Pro、iOS 26.5。セッション型のリンク、ライセンス読出し、Wi-Fi と USB-C の分割計算の4件に成功。失敗0件 |
+| Windows での署名・導入、実機起動 | NOT_RUN | iPhone でビルド番号とオフライン診断を確認する必要がある |
+| 再署名・上書き更新 | NOT_RUN | 実機での更新およびデータ保持は未確認。転送台帳と写真保存は後続の実装対象 |
+
+[IPA 成果物](https://github.com/fluxrozin/nikosync/actions/runs/53071674981/artifacts/18372679675) の SHA-256 は `a80244897feb1180d8ef0d2b9fb4f95c0400753a8f69135403f89f7fc9c918fe`。ダウンロードしたファイルと GitHub の記録が一致。保持期限は 2027-01-15 01:54 UTC。期限後は[ビルド手順](../development.md)から新しい IPA を生成する。
 
 ## 試験ごとの記録票
 

@@ -4,9 +4,17 @@
 
 NikoSync（ニコシンク）は、Nikon ZR と iPhone を直接つなぐ撮影アプリの開発プロジェクトです。ポートレート撮影を想定し、撮影者がカメラを構えたまま、モデルと一緒に表情や瞳のピントを確認できる体験を目指しています。撮影現場で PC やインターネット接続を必要としない設計です。
 
-> **現在は設計段階です。** このリポジトリでは要件・設計・試験計画を公開しています。アプリの実装と実機検証は未着手で、インストールできる IPA はまだありません。
+> **現在は M0-1（ビルドとオフライン診断）です。** 検証アプリで通信ライブラリの読み出し計画を確認できます。ZR への接続、撮影、写真転送はまだ実装していません。
 
 [ドキュメント一覧](docs/README.md) · [ロードマップ](docs/roadmap.md) · [試験結果](docs/m0/results.md) · [互換性表](docs/m0/compatibility.md)
+
+## 検証版を試す
+
+1. GitHub にログインして [iOS · Unsigned IPA](https://github.com/fluxrozin/nikosync/actions/workflows/ios.yml) の成功した実行を開き、Artifacts から `NikoSync-unsigned.ipa` を取得します。保持期間は14日です。
+2. 未署名 IPA はそのままでは通常の iPhone で起動できません。[Windows からの署名・導入方針](docs/development.md)を参照してください。実機への導入と更新は未検証です。
+3. 起動後、オフライン診断で Wi-Fi と USB-C を切り替えます。仮想の 5 MiB を Wi-Fi では 1 MiB ずつ5回、USB-C では 4 MiB と 1 MiB の2回に分ける計算です。通信やファイルの読み書きは発生しません。
+
+書き込み権限があれば同じワークフローの **Run workflow** から再ビルドできます。[ビルドとテストの詳細](docs/development.md)も参照してください。
 
 ## 目指す撮影体験
 
@@ -34,7 +42,7 @@ NikoSync（ニコシンク）は、Nikon ZR と iPhone を直接つなぐ撮影�
 
 ## 開発方針
 
-Swift と SwiftUI を使い、iOS 17 以降の iPhone を初期対象とする予定です。カメラ通信には固定版の `OpenCineNikon` を検討しています。Windows・WSL2 で開発し、GitHub Actions の macOS ランナーで未署名 IPA を生成して、Windows から実機への導入時に署名する計画です。
+Swift と SwiftUI を使い、iOS 17 以降の iPhone 向けに開発しています。通信ライブラリは固定版の `OpenCineNikon` です。Windows・WSL2 で開発し、GitHub Actions の macOS ランナーで未署名 IPA を生成します。
 
 - [製品要件](docs/requirements.md) · 撮影モード、画面、ポートレート支援
 - [設計方針](docs/architecture.md) · 依存関係、カメラ制御、接続と復帰

@@ -2,7 +2,7 @@
 
 [文書一覧](README.md) · [写真管理とデータ保全](media.md) · [上流の参照先](references.md)
 
-M0 着手前の設計案。型名やモジュールの分割は例であり、アプリの実装や実機動作は未確認。
+M0-1 では [NikoSyncApp](../NikoSync/NikoSyncApp.swift) と [NikonAdapter](../NikoSync/NikonAdapter.swift) を実装した。実機セッション型の参照と転送カーソルによる模擬計算に限り、通信を開始しない。以下の制御・保存の構成と型名は以降の設計案。
 
 ## 環境と依存境界
 
@@ -12,21 +12,21 @@ M0 着手前の設計案。型名やモジュールの分割は例であり、�
 
 | 項目 | 基準 |
 |---|---|
-| 直接採用候補 | [OpenCine](https://github.com/erik-sutton95/OpenCine/tree/0a4d93f49f60c0473d78551e57caebb2ed84eab3) のSwiftPM製品 `OpenCineNikon` |
+| 直接依存 | [OpenCine](https://github.com/erik-sutton95/OpenCine/tree/0a4d93f49f60c0473d78551e57caebb2ed84eab3) のSwiftPM製品 `OpenCineNikon` |
 | 動作・設計の参照 | [OpenZCine](https://github.com/erik-sutton95/OpenZCine/tree/f472d186bf79dfcb137d8f98926c4103e16676e9) と [固定版の指定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/opencine-pins.txt) |
 | 基盤の依存 | OpenCineCore、OpenCineMedia、OpenCineCameraVocabulary、OpenCineGyro、間接的にOpenCineMotion。追加の表示補助にOpenCineAppleを検討 |
 | 採用しない初期依存 | OpenZCine本体、OpenZCineCore、MonitorUI、ZIPFoundation、Sentry、Frame.io、外部配信、Android用製品、Nikon公式SDK |
 
-[OpenZCine の固定指定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/opencine-pins.txt)と照合した候補は次のとおり。
+[OpenZCine の固定指定](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/opencine-pins.txt)と照合したリビジョンは次のとおり。
 
 | リポジトリ | 固定リビジョン | 用途 |
 |---|---|---|
-| OpenCine | `0a4d93f49f60c0473d78551e57caebb2ed84eab3` | SwiftPM で `https://github.com/erik-sutton95/OpenCine.git` と revision を指定し、OpenCineNikon のみを直接リンクする案 |
+| OpenCine | `0a4d93f49f60c0473d78551e57caebb2ed84eab3` | SwiftPM で `https://github.com/erik-sutton95/OpenCine.git` と revision を指定し、OpenCineNikon のみを直接リンク |
 | OpenZCine | `f472d186bf79dfcb137d8f98926c4103e16676e9` | 設計と動作例の参照用 |
 
-OpenCine の [Swift tools 指定と OS 下限](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L1-L57)、[製品宣言](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L99)、[Nikon ターゲット](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L308-L311)、[間接依存](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L286)を確認した。パッケージの iOS 下限は 17。アプリでの解決、公開 API の利用、リンク、同梱物は M0-1 で検証する。
+OpenCine の [Swift tools 指定と OS 下限](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L1-L57)、[製品宣言](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L99)、[Nikon ターゲット](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L308-L311)、[間接依存](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Package.swift#L286)を確認した。パッケージの iOS 下限は 17。アプリでの解決、公開 API の利用、リンク、同梱物の検証状況は [M0-1 の記録](m0/results.md)を参照。
 
-XcodeプロジェクトのPackage Dependenciesで同じURL・Revision・製品を指定してもよい。新規アプリは隣接するOpenZCineチェックアウトを必要としない構成を目指す。`Package.resolved` を管理対象にする。上流のmainを自動追従しない。APIが異なる場合は固定版の公開宣言を確認し、アダプター内で吸収する。固定版の不具合を理由に無断で全面フォークしない。更新候補は差分、ライセンス、回帰試験を比較する。
+Xcode プロジェクトのパッケージ依存に固定 URL・revision・製品を指定し、[Package.resolved](../NikoSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) を管理する。隣接する OpenZCine のチェックアウトは不要。上流のmainを自動追従しない。APIが異なる場合は固定版の公開宣言を確認し、アダプター内で吸収する。固定版の不具合を理由に無断で全面フォークしない。更新候補は差分、ライセンス、回帰試験を比較する。
 
 ## 制御とデータの流れ
 
