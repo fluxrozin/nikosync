@@ -59,6 +59,7 @@ final class ConnectionModel: ObservableObject {
     @Published private(set) var search: CameraSearch?
     @Published private(set) var profile: CameraProfile?
     @Published private(set) var attempts: [ConnectionAttempt]
+    let preview: LivePreview
     private let camera: WiFiCamera
     private let defaults: UserDefaults
     private let guid: Data
@@ -78,6 +79,7 @@ final class ConnectionModel: ObservableObject {
          restartDelay: Duration = .seconds(5), timeout: Duration = .seconds(60),
          network: CameraNetwork = CameraNetwork()) {
         self.defaults = defaults
+        preview = LivePreview(defaults: defaults)
         self.camera = camera
         self.restartDelay = restartDelay
         self.timeout = timeout
@@ -168,7 +170,7 @@ final class ConnectionModel: ObservableObject {
                 guard !Task.isCancelled else { finish(.idle); return }
                 start(address, route: route, kind: .verification)
                 return
-            case .connected(let session):
+            case .connected(let session, let transport):
                 link = session
                 try Task.checkCancellation()
                 phase = .reading
@@ -178,6 +180,8 @@ final class ConnectionModel: ObservableObject {
                 save(CameraProfile(host: address, route: route, body: body, verified: true))
                 timer?.cancel()
                 record(kind, route, date, began, "ready")
+                preview.attach(session, transport: transport, route: route)
+                preview.onLinkLost = { [weak self] in self?.disconnect() }
                 phase = .ready(snapshot)
                 await monitor(session, address: address, route: route, mayRecover: kind != .recovery)
             }
@@ -265,6 +269,7 @@ final class ConnectionModel: ObservableObject {
             catch { break }
         }
         phase = .closing
+        await preview.detach()
         await shutdown(session)
         if mayRecover && !Task.isCancelled && !background {
             phase = .restarting
@@ -307,6 +312,7 @@ final class ConnectionModel: ObservableObject {
         guard let operation, stopReason == nil else { return }
         stopReason = reason
         phase = .closing
+        preview.stop(background ? .background : .disconnected)
         timer?.cancel()
         operation.cancel()
         respond(false)
@@ -348,6 +354,7 @@ final class ConnectionModel: ObservableObject {
     func forget() {
         guard phase.canStart else { return }
         defaults.removeObject(forKey: "zrProfile")
+        preview.clearHistory()
         profile = nil
         host = ""
         search = nil

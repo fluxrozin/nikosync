@@ -5,6 +5,7 @@ struct ConnectionView: View {
     @StateObject private var model = ConnectionModel()
     @Environment(\.scenePhase) private var scene
     @FocusState private var enteringIP: Bool
+    @State private var showPreview = false
     @State private var confirmForget = false
 
     private var pendingAP: Bool {
@@ -16,19 +17,25 @@ struct ConnectionView: View {
             Section {
                 status
                 if case .ready(let info) = model.phase {
+                    Button { showPreview = true } label: {
+                        Label("ライブビュー", systemImage: "viewfinder")
+                            .bold().frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                     details(info)
                     Button("切断", role: .destructive) { model.disconnect() }
                 } else if !model.phase.canStart && model.phase != .closing {
                     Button("キャンセル", role: .cancel) { model.disconnect() }
                 }
             } header: {
-                Text("M0-2   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
+                Text("M0-3   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
             }
             if model.phase.canStart {
                 setup
                 destination
             }
             Section {
+                NavigationLink("ライブビュー試験の記録") { PreviewHistory(preview: model.preview) }
                 NavigationLink("接続試験の記録（\(model.attempts.count)）") {
                     HistoryView(model: model)
                 }
@@ -36,6 +43,7 @@ struct ConnectionView: View {
             }
         }
         .navigationTitle("NikoSync")
+        .fullScreenCover(isPresented: $showPreview) { PreviewView(preview: model.preview) }
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: scene) { _, phase in
             if phase == .background { model.setBackground(true) }

@@ -195,7 +195,7 @@ private struct PairingComplete: Error {
 
 /// NativeCameraSession probes GetDeviceInfo before switching control mode, but
 /// tolerates a failed probe. Fail closed here, *before* sending any control write.
-private actor IdentifiedTransport: CameraTransport {
+actor IdentifiedTransport: CameraTransport {
     nonisolated let kind = CameraTransportKind.ptpIP
     private let base: any CameraTransport
     private let expected: Data?
@@ -204,6 +204,34 @@ private actor IdentifiedTransport: CameraTransport {
     private var supportsPairing = false
     private var opened = false
     private(set) var stage = LinkStage.session
+    private(set) var previewStarted = false
+    private var originals: [UInt32: Data] = [:]
+    private(set) var applied: [UInt32: Data] = [:]
+    private static let previewKeys: [PTPPropertyCode] = [.liveViewImageSize, .liveViewImageCompression]
+
+    func preparePreview(_ session: NativeCameraSession) async {
+        originals.removeAll()
+        applied.removeAll()
+        for key in Self.previewKeys {
+            if let data = try? await session.readCameraProperty(key), data.count == 1 {
+                originals[key.rawValue] = data
+            }
+        }
+    }
+
+    // Leave camera-side changes alone, including changes made during a test.
+    func restorePreview(_ session: NativeCameraSession) async -> Bool {
+        var restored = true
+        for key in Self.previewKeys {
+            guard let original = originals[key.rawValue], let sent = applied[key.rawValue],
+                  sent != original else { continue }
+            do {
+                guard try await session.readCameraProperty(key) == sent else { continue }
+                try await session.writeCameraProperty(PTPCameraPropertyWrite(property: key, data: original))
+            } catch { restored = false }
+        }
+        return restored
+    }
 
     init(_ base: any CameraTransport, expected: Data?) {
         self.base = base
@@ -249,10 +277,24 @@ private actor IdentifiedTransport: CameraTransport {
         case .closeSession: break
         default: stage = .control
         }
+        // OpenCine requests the stream preset on each start. If a byte could
+        // not be backed up, leave that setting untouched and use the body's preset.
+        if op == .setDevicePropValue, let key = parameters.first,
+           Self.previewKeys.contains(where: { $0.rawValue == key }), originals[key] == nil {
+            throw NativeCameraSessionError.operationRejected(op, .devicePropNotSupported)
+        }
+        guard op != .endLiveView || previewStarted else { throw LinkFailure.busy }
         let reply = try await base.executeTransaction(
             operationCode: op, transactionID: transactionID, parameters: parameters,
             dataPhase: dataPhase, dataOut: dataOut, deadline: deadline)
         let response = reply.operationResponse.responseCode
+        if response == .ok {
+            if op == .startLiveView { previewStarted = true }
+            if op == .endLiveView { previewStarted = false }
+            if op == .setDevicePropValue, let key = parameters.first, originals[key] != nil {
+                applied[key] = dataOut
+            }
+        }
         if op == .openSession {
             if response == .sessionAlreadyOpen { throw LinkFailure.busy }
             opened = response == .ok
@@ -300,7 +342,7 @@ struct WiFiCamera {
 
     enum Result {
         case paired(Data)
-        case connected(NativeCameraSession)
+        case connected(NativeCameraSession, IdentifiedTransport)
     }
 
     var dial: Dial = { host, guid in
@@ -361,7 +403,7 @@ struct WiFiCamera {
                     await session.shutdown()
                     throw LinkFailure.wrongBody
                 }
-                return .connected(session)
+                return .connected(session, transport)
             } catch let complete as PairingComplete {
                 return .paired(complete.body)
             } catch {

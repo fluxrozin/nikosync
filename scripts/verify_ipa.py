@@ -1,4 +1,4 @@
-"""Check the unsigned M0-2 iPhone artifact on macOS or Linux without extracting it."""
+"""Check the unsigned iPhone artifact on macOS or Linux without extracting it."""
 import plistlib
 import sys
 from pathlib import Path

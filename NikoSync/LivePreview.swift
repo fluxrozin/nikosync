@@ -1,0 +1,297 @@
+import Combine
+import Foundation
+import Darwin
+import ImageIO
+import OpenCineNikon
+import UIKit
+
+struct PreviewRun: Codable {
+    enum Result: String, Codable {
+        case interrupted, stopped, background, disconnected, startFailed, lost, thermal, memory, battery
+    }
+
+    var run_id = UUID().uuidString
+    var build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+    var route: WiFiRoute
+    var requestedSize: UInt8
+    var requestedCompression: UInt8
+    var acceptedSize: UInt8?
+    var acceptedCompression: UInt8?
+    var sample = PreviewSample()
+    var width = 0
+    var height = 0
+    var dimensionChanges = 0
+    var rotation = 0
+    var recordingSeen = false
+    var unreadable = 0
+    var restarts = 0
+    var peakThermal = 0
+    var initialMemoryMiB: Int?
+    var peakMemoryMiB: Int?
+    var finalMemoryMiB: Int?
+    var cleanupConfirmed = false
+    var result = Result.interrupted
+
+    mutating func measureResources() {
+        peakThermal = max(peakThermal, ProcessInfo.processInfo.thermalState.rawValue)
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let capacity = Int(count)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        if status == KERN_SUCCESS {
+            let current = Int(info.phys_footprint / 1_048_576)
+            if initialMemoryMiB == nil { initialMemoryMiB = current }
+            finalMemoryMiB = current
+            peakMemoryMiB = max(peakMemoryMiB ?? 0, current)
+        }
+    }
+}
+
+struct PreviewPicture {
+    let image: UIImage
+    let sequence: Int
+    let receivedMS: Int
+}
+
+private enum JPEGDecoder {
+    // One awaited decode with bounded input, never an unbounded queue of frames.
+    static func decode(_ jpeg: Data) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            autoreleasepool { () -> CGImage? in
+                guard jpeg.count <= 8_388_608,
+                      let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                      let width = props[kCGImagePropertyPixelWidth] as? Int,
+                      let height = props[kCGImagePropertyPixelHeight] as? Int,
+                      (1...4096).contains(width), (1...4096).contains(height),
+                      width * height <= 4_194_304 else { return nil }
+                let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+                return CGImageSourceCreateImageAtIndex(source, 0, options)
+            }
+        }.value
+    }
+}
+
+@MainActor
+final class LivePreview: ObservableObject {
+    enum Phase { case idle, opening, playing, restarting, stopping }
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var current: PreviewRun?
+    @Published private(set) var history: [PreviewRun]
+    @Published private(set) var attached = false
+    @Published private(set) var busy = false
+    @Published var size = LiveViewStreamPreset.balanced
+    @Published var compression = LiveViewQualityBias.balanced
+    private(set) var picture: PreviewPicture?
+    var redraw: (() -> Void)?
+    var onLinkLost: (() -> Void)?
+    var active: Bool { phase != .idle }
+
+    private let defaults: UserDefaults
+    private var session: NativeCameraSession?
+    private var transport: IdentifiedTransport?
+    private var route = WiFiRoute.camera
+    private var runtime: NikonMonitorRuntime?
+    private var timer: Task<Void, Never>?
+    private var cleanup: Task<Void, Never>?
+    private var meter = PreviewMeter()
+    private var run: PreviewRun?
+    private var began = ContinuousClock.now
+    private var savedIdleTimer = false
+    private var savedBatteryMonitoring = false
+    private var previousCheckpoint = 0
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        history = defaults.data(forKey: "previewHistory").flatMap {
+            try? JSONDecoder().decode([PreviewRun].self, from: $0)
+        } ?? []
+    }
+
+    func attach(_ session: NativeCameraSession, transport: IdentifiedTransport, route: WiFiRoute) {
+        self.session = session
+        self.transport = transport
+        self.route = route
+        attached = true
+    }
+
+    func detach() async {
+        attached = false
+        stop(.lost)
+        await cleanup?.value
+        session = nil
+        transport = nil
+    }
+
+    func start() {
+        guard attached, !active, let session, let transport else { return }
+        phase = .opening
+        busy = false
+        meter = PreviewMeter()
+        began = .now
+        previousCheckpoint = 0
+        let demand = NikonPreviewDemand(mode: .picture, size: size.liveViewImageSize,
+                                        compression: compression.liveViewImageCompression)
+        run = PreviewRun(route: route, requestedSize: demand.size, requestedCompression: demand.compression)
+        savedIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        savedBatteryMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let engine = NikonMonitorRuntime(link: session, ownsLink: false)
+        runtime = engine
+        tick()
+        guard phase == .opening else { return }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                self?.tick()
+            }
+        }
+        engine.startPreview(
+            bootstrap: { await transport.preparePreview(session) },
+            demand: { demand },
+            consume: { [weak self] frame, _ in
+                await self?.consume(frame) ?? false
+            },
+            safePoint: { _, _ in }, // ConnectionModel alone drains the event channel.
+            applied: { _ in }, resetCadence: {},
+            health: { [weak self] health in
+                if self?.busy != health.bodyBusy { self?.busy = health.bodyBusy }
+            },
+            event: { [weak self] event in
+                guard let self else { return }
+                switch event {
+                case .opening: break
+                case .restart:
+                    run?.restarts += 1
+                    phase = .restarting
+                case .reconnect, .reconnectReady:
+                    stop(.startFailed)
+                case .recover:
+                    stop(.lost)
+                    onLinkLost?()
+                }
+            })
+    }
+
+    private var elapsed: Int {
+        let delta = began.duration(to: .now).components
+        return Int(delta.seconds * 1000 + delta.attoseconds / 1_000_000_000_000_000)
+    }
+
+    private func consume(_ frame: PTPLiveViewFrame) async -> Bool {
+        guard runtime != nil else { return false }
+        let received = elapsed
+        let sequence = meter.receive()
+        let decoded = await JPEGDecoder.decode(frame.jpeg)
+        // No new runtime can start until retirement has drained this callback.
+        guard runtime != nil else { return false }
+        guard let decoded else {
+            run?.unreadable += 1
+            return false
+        }
+        let orientation: UIImage.Orientation
+        switch frame.rotation {
+        case .portraitGripDown: orientation = .right
+        case .portraitGripUp: orientation = .left
+        case .upsideDown: orientation = .down
+        default: orientation = .up
+        }
+        if let previous = run, previous.width > 0,
+           previous.width != decoded.width || previous.height != decoded.height {
+            run?.dimensionChanges += 1
+        }
+        run?.width = decoded.width
+        run?.height = decoded.height
+        run?.rotation = Int(frame.rotation.displayDegreesClockwise)
+        if frame.isRecording == true { run?.recordingSeen = true }
+        picture = PreviewPicture(image: UIImage(cgImage: decoded, scale: 1, orientation: orientation),
+                                 sequence: sequence, receivedMS: received)
+        if phase != .playing { phase = .playing }
+        redraw?()
+        return true
+    }
+
+    func didDraw(_ frame: PreviewPicture) {
+        guard runtime != nil, picture?.image === frame.image else { return }
+        meter.draw(sequence: frame.sequence, receivedMS: frame.receivedMS, at: elapsed)
+    }
+
+    private func tick() {
+        guard runtime != nil else { return }
+        let time = elapsed
+        run?.sample = meter.sample(at: time)
+        run?.measureResources()
+        current = run
+        if time - previousCheckpoint >= 15_000, let run {
+            previousCheckpoint = time
+            store(run)
+        }
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            stop(.thermal)
+        } else if UIDevice.current.batteryState == .unplugged,
+                  (0...0.05).contains(UIDevice.current.batteryLevel) {
+            stop(.battery)
+        }
+    }
+
+    func stop(_ reason: PreviewRun.Result = .stopped) {
+        guard let runtime, let session, let transport, var finished = run else { return }
+        phase = .stopping
+        self.runtime = nil
+        timer?.cancel()
+        timer = nil
+        UIApplication.shared.isIdleTimerDisabled = savedIdleTimer
+        UIDevice.current.isBatteryMonitoringEnabled = savedBatteryMonitoring
+        picture = nil
+        redraw?()
+        busy = false
+        finished.sample = meter.sample(at: elapsed)
+        finished.measureResources()
+        finished.result = reason
+        current = finished
+        store(finished)
+        let retirement = runtime.stopPreview()
+        cleanup = Task {
+            await retirement?.value
+            let applied = await transport.applied
+            finished.acceptedSize = applied[PTPPropertyCode.liveViewImageSize.rawValue]?.first
+            finished.acceptedCompression = applied[PTPPropertyCode.liveViewImageCompression.rawValue]?.first
+            if reason != .lost {
+                if await transport.previewStarted { await session.stopLiveView() }
+                if !(await transport.previewStarted) {
+                    finished.cleanupConfirmed = await transport.restorePreview(session)
+                }
+            }
+            store(finished)
+            current = finished
+            run = nil
+            cleanup = nil
+            phase = .idle
+        }
+    }
+
+    private func store(_ value: PreviewRun) {
+        history = Array(([value] + history.filter { $0.run_id != value.run_id }).prefix(20))
+        defaults.set(try? JSONEncoder().encode(history), forKey: "previewHistory")
+    }
+
+    func clearHistory() {
+        guard !active else { return }
+        current = nil
+        history = []
+        defaults.removeObject(forKey: "previewHistory")
+    }
+
+    var report: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return history.reversed().compactMap {
+            try? String(decoding: encoder.encode($0), as: UTF8.self)
+        }.joined(separator: "\n")
+    }
+}

@@ -10,8 +10,12 @@
 		12D040E409DF3EC05A47CCD4 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E87340D46388B904C602B72B /* Foundation.framework */; };
 		144C0077D2AFB275FA8473C3 /* NikoSyncApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C3282CC7EA432DDD456CF6F /* NikoSyncApp.swift */; };
 		175BA6BEBA9F34731B20CAC9 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */; };
+		1D6DBEB902BF4419B6154F25 /* PreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F7F2E2D206447448899F749 /* PreviewTests.swift */; };
 		26A084C62077F5718E8B1006 /* NikonAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15F37766843A56F087B308D /* NikonAdapter.swift */; };
 		2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */; };
+		5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342484DE115B46E59F7BC0AA /* PreviewMeter.swift */; };
+		EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */; };
+		2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AECE71754EA473D9E0D09FA /* PreviewView.swift */; };
 		36FDE8336D1558A6BE55B4A6 /* NikoSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */; };
 		47B5858070037B96BC10470A /* WiFiCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96AD6BB959F9681019859D5 /* WiFiCamera.swift */; };
 		48CD779EFB8C44FF46BAD960 /* ConnectionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83375D1D07603A9AD6577615 /* ConnectionModel.swift */; };
@@ -36,9 +40,13 @@
 		0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikoSyncTests.swift; sourceTree = "<group>"; };
 		13FDE93CED969EC62563A4DF /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionTests.swift; sourceTree = "<group>"; };
+		8F7F2E2D206447448899F749 /* PreviewTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewTests.swift; sourceTree = "<group>"; };
 		83375D1D07603A9AD6577615 /* ConnectionModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionModel.swift; sourceTree = "<group>"; };
 		8C3282CC7EA432DDD456CF6F /* NikoSyncApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikoSyncApp.swift; sourceTree = "<group>"; };
 		9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
+		342484DE115B46E59F7BC0AA /* PreviewMeter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewMeter.swift; sourceTree = "<group>"; };
+		E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LivePreview.swift; sourceTree = "<group>"; };
+		2AECE71754EA473D9E0D09FA /* PreviewView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
 		B15F37766843A56F087B308D /* NikonAdapter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NikonAdapter.swift; sourceTree = "<group>"; };
 		B96AD6BB959F9681019859D5 /* WiFiCamera.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiCamera.swift; sourceTree = "<group>"; };
 		DD61E1447121792B126748C7 /* NikoSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NikoSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -85,6 +93,9 @@
 				0714FF36F8899DF1BF3BB7AF /* Assets.xcassets */,
 				83375D1D07603A9AD6577615 /* ConnectionModel.swift */,
 				9170B05EA2C8790B4BFDB987 /* ConnectionView.swift */,
+				342484DE115B46E59F7BC0AA /* PreviewMeter.swift */,
+				E19972E7FEAF4E8FA1F25F2E /* LivePreview.swift */,
+				2AECE71754EA473D9E0D09FA /* PreviewView.swift */,
 				B96AD6BB959F9681019859D5 /* WiFiCamera.swift */,
 				13FDE93CED969EC62563A4DF /* Info.plist */,
 			);
@@ -114,6 +125,7 @@
 			children = (
 				0FF6B31DC9C1EADC56B148BB /* NikoSyncTests.swift */,
 				5B57D0813DB98EE543D1F900 /* ConnectionTests.swift */,
+				8F7F2E2D206447448899F749 /* PreviewTests.swift */,
 			);
 			name = NikoSyncTests;
 			path = NikoSyncTests;
@@ -229,6 +241,7 @@
 			files = (
 				36FDE8336D1558A6BE55B4A6 /* NikoSyncTests.swift in Sources */,
 				175BA6BEBA9F34731B20CAC9 /* ConnectionTests.swift in Sources */,
+				1D6DBEB902BF4419B6154F25 /* PreviewTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -240,6 +253,9 @@
 				26A084C62077F5718E8B1006 /* NikonAdapter.swift in Sources */,
 				48CD779EFB8C44FF46BAD960 /* ConnectionModel.swift in Sources */,
 				2D9496F0AA12F2145BB300B2 /* ConnectionView.swift in Sources */,
+				5D2489EA845543D7B58C3EE7 /* PreviewMeter.swift in Sources */,
+				EB4A7DBAAE8B4AD09FEAFABD /* LivePreview.swift in Sources */,
+				2755AF01B1E5457F81F11CEE /* PreviewView.swift in Sources */,
 				47B5858070037B96BC10470A /* WiFiCamera.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -333,7 +349,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -412,7 +428,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosync;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -429,7 +445,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -446,7 +462,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.fluxrozin.nikosynctests;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;

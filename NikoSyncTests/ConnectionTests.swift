@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import OpenCineNikon
 @testable import NikoSync
 
@@ -8,6 +9,15 @@ private actor CameraScript {
     var operations: [PTPOperationCode] = []
     var guids: [Data] = []
     var drop = false
+    var frame = Data()
+    var settings: [UInt32: Data] = [PTPPropertyCode.liveViewImageSize.rawValue: Data([1]),
+                                   PTPPropertyCode.liveViewImageCompression.rawValue: Data([2])]
+    func setFrame(_ jpeg: Data) {
+        frame = Data(repeating: 0, count: 1024)
+        frame[839] = 1
+        frame.append(jpeg)
+    }
+    func changePreviewSize() { settings[PTPPropertyCode.liveViewImageSize.rawValue] = Data([3]) }
     var observations: [HostProbeVerdict] = [.open, .noRoute, .open]
     var refuseOnce = false
 
@@ -36,7 +46,7 @@ private actor CameraScript {
         throw NativeCameraSessionError.connectionClosed
     }
 
-    func reply(_ op: PTPOperationCode) throws -> PTPIPTransactionResult {
+    func reply(_ op: PTPOperationCode, _ key: UInt32, _ value: Data?) async throws -> PTPIPTransactionResult {
         operations.append(op)
         var data = Data()
         switch op {
@@ -51,7 +61,14 @@ private actor CameraScript {
                 data += Data([0,0])
             }
         case .getPairingInfo: data = Data("PIN 7351".utf8)
-        case .getDevicePropValue: data = Data([80])
+        case .getDevicePropValue: data = settings[key] ?? Data([80])
+        case .setDevicePropValue:
+            XCTAssertNotNil(settings[key])
+            settings[key] = value
+        case .getLiveViewImageEx:
+            try await Task.sleep(for: .milliseconds(12))
+            data = frame
+        case .startLiveView, .deviceReady, .endLiveView: break
         case .getStorageIDs: data = Data([1,0,0,0, 1,0,1,0])
         case .getStorageInfo:
             data = Data(repeating: 0, count: 22)
@@ -75,7 +92,7 @@ private struct ScriptTransport: CameraTransport {
     func executeTransaction(operationCode: PTPOperationCode, transactionID: UInt32?,
                             parameters: [UInt32], dataPhase: PTPDataPhase, dataOut: Data?,
                             deadline: Duration?) async throws -> PTPIPTransactionResult {
-        try await script.reply(operationCode)
+        try await script.reply(operationCode, parameters.first ?? 0, dataOut)
     }
 }
 
@@ -407,6 +424,97 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(model.phase, .idle)
         let count = await script.guids.count
         XCTAssertEqual(count, 4)
+    }
+
+    private func previewFixture() async throws -> (CameraScript, ConnectionModel) {
+        let script = CameraScript()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 24), format: format)
+        let jpeg = renderer.jpegData(withCompressionQuality: 0.8) { ctx in
+            UIColor.cyan.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 24))
+        }
+        await script.setFrame(jpeg)
+        let model = makeModel(script)
+        model.preview.start()
+        XCTAssertFalse(model.preview.active)
+        try await approve(model)
+        try await waitFor(model) { model.profile?.verified == true }
+        return (script, model)
+    }
+
+    func testLiveViewBorrowsSessionAndRestoresOnlyUnchangedSettings() async throws {
+        let (script, model) = try await previewFixture()
+        let preview = model.preview
+        let before = await script.operations
+        XCTAssertFalse(before.contains(.startLiveView))
+        preview.start()
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        XCTAssertEqual(preview.picture?.image.cgImage?.width, 40)
+        XCTAssertEqual(preview.picture?.image.imageOrientation, .left)
+        let canvas = PreviewCanvas(frame: CGRect(x: 0, y: 0, width: 80, height: 80))
+        canvas.preview = preview
+        _ = UIGraphicsImageRenderer(size: canvas.bounds.size).image { _ in
+            canvas.draw(canvas.bounds)
+            canvas.draw(canvas.bounds)
+        }
+        let applied = await script.settings
+        XCTAssertEqual(applied[PTPPropertyCode.liveViewImageSize.rawValue], Data([2]))
+        XCTAssertEqual(applied[PTPPropertyCode.liveViewImageCompression.rawValue], Data([3]))
+        await script.changePreviewSize()
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        let restored = await script.settings
+        XCTAssertEqual(restored[PTPPropertyCode.liveViewImageSize.rawValue], Data([3]))
+        XCTAssertEqual(restored[PTPPropertyCode.liveViewImageCompression.rawValue], Data([2]))
+        XCTAssertNil(preview.picture)
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .startLiveView }.count, 1)
+        XCTAssertEqual(ops.filter { $0 == .endLiveView }.count, 1)
+        XCTAssertEqual(ops.filter { $0 == .closeSession }.count, 1)
+        guard case .ready = model.phase else { return XCTFail("Session closed by preview") }
+        XCTAssertEqual(preview.history.first?.width, 40)
+        XCTAssertEqual(preview.history.first?.height, 24)
+        XCTAssertEqual(preview.history.first?.sample.drawn, 1)
+        XCTAssertFalse(preview.report.contains(model.host))
+        XCTAssertFalse(preview.report.contains("fixture-01"))
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        let done = await script.operations
+        XCTAssertEqual(done.filter { $0 == .endLiveView }.count, 2)
+        XCTAssertEqual(done.last, .closeSession)
+        XCTAssertFalse(preview.active)
+        XCTAssertEqual(preview.history.count, 2)
+    }
+
+    func testUnreadablePreviewDoesNotPublishOrCloseControlSession() async throws {
+        let (script, model) = try await previewFixture()
+        await script.setFrame(Data([0xff, 0xd8, 0xff, 0xd9]))
+        model.preview.start()
+        try await waitFor(model) { !model.preview.active }
+        XCTAssertNil(model.preview.picture)
+        XCTAssertEqual(model.preview.history.first?.unreadable, 1)
+        XCTAssertEqual(model.preview.history.first?.result, .startFailed)
+        XCTAssertTrue(model.profile?.verified == true)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testBackgroundRetiresPreviewBeforeClosing() async throws {
+        let (script, model) = try await previewFixture()
+        model.preview.start()
+        try await waitFor(model) { model.preview.picture != nil }
+        model.setBackground(true)
+        try await waitFor(model) { model.phase == .idle }
+        let ops = await script.operations
+        XCTAssertEqual(ops.filter { $0 == .endLiveView }.count, 1)
+        XCTAssertEqual(ops.last, .closeSession)
+        XCTAssertEqual(model.preview.history.first?.result, .background)
+        XCTAssertNil(model.preview.picture)
     }
 
     func testInputAndFailureClassification() async {
