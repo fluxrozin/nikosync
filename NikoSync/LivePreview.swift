@@ -123,6 +123,12 @@ final class LivePreview: ObservableObject {
     var onLinkLost: ((PreviewLoss) -> Void)?
     @Published private(set) var signals = CaptureSignals()
     private var handles = Set<UInt32>()
+    @Published private(set) var cards = CardAudit()
+    @Published private(set) var scanning = false
+    private var ledger = CardLedger()
+    private var scan: Task<Void, Never>?
+    private var nextScan = ContinuousClock.now
+    private var wantedScan: ContinuousClock.Instant?
     private var idlePolling: Task<Void, Never>?
     private var poll: Task<Void, Never>?
     private var nextPoll = ContinuousClock.now
@@ -162,11 +168,17 @@ final class LivePreview: ObservableObject {
         handles.removeAll()
         signals = CaptureSignals(polling: session.operationPolicy.supports(.getEventEx))
         nextPoll = .now
-        guard signals.polling else { return }
+        ledger = CardLedger()
+        cards = CardAudit()
+        nextScan = .now
+        wantedScan = nil
         idlePolling = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
-                if self?.active == false { self?.pollIfDue() }
+                if self?.active == false {
+                    self?.pollIfDue()
+                    self?.scanIfDue()
+                }
             }
         }
     }
@@ -174,17 +186,21 @@ final class LivePreview: ObservableObject {
     func receive(_ event: PTPEvent, pushed: Bool) {
         guard attached, let transport else { return }
         if event.inferredRecordState != nil { controls.updateMovie() }
+        let ms = milliseconds(since: transport.connectedAt)
         switch event.eventCode {
         case .objectAdded:
             if let handle = event.parameters.first, handle != 0, handle != UInt32.max {
                 if handles.insert(handle).inserted { signals.additions += 1 }
                 else { signals.duplicates += 1 }
+                ledger.announce(handle, at: ms)
+                cards = ledger.audit
             } else { signals.missingHandle += 1 }
         case .captureComplete: signals.completions += 1
         default: return
         }
         if pushed { signals.pushed += 1 } else { signals.polled += 1 }
-        let ms = milliseconds(since: transport.connectedAt)
+        // Let a burst settle. The periodic listing still runs during a long one.
+        wantedScan = .now + .milliseconds(1500)
         if signals.firstMS == nil { signals.firstMS = ms }
         signals.lastMS = ms
     }
@@ -211,18 +227,77 @@ final class LivePreview: ObservableObject {
         }
     }
 
+    func requestScan() {
+        guard attached else { return }
+        wantedScan = .now
+        scanIfDue()
+    }
+
+    private var mayScan: Bool {
+        attached && phase == .idle && !controls.working && controls.recording != true
+    }
+
+    // Stop between PTP transactions when a control, LV or movie needs the link.
+    private func admitScan() throws {
+        guard !Task.isCancelled, mayScan else { throw CancellationError() }
+    }
+
+    // Read-only listing, with LV off. Notifications can be lost, so a periodic
+    // difference runs even when nothing was announced.
+    private func scanIfDue() {
+        let due = min(wantedScan ?? nextScan, nextScan)
+        guard mayScan, scan == nil, ContinuousClock.now >= due,
+              let session, let transport else { return }
+        wantedScan = nil
+        scanning = true
+        scan = Task {
+            defer {
+                scan = nil
+                scanning = false
+            }
+            do {
+                let start = milliseconds(since: transport.connectedAt)
+                let snapshot = try await session.mediaHandleSnapshot { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    try await self.admitScan()
+                }
+                try Task.checkCancellation()
+                let end = milliseconds(since: transport.connectedAt)
+                var listing: [UInt32: Set<UInt32>] = [:]
+                for storage in snapshot.authoritativeStorages { listing[storage] = [] }
+                for item in snapshot.handles { listing[item.storageID]?.insert(item.handle) }
+                ledger.absorb(listing, complete: snapshot.complete, startMS: start, endMS: end)
+                cards = ledger.audit
+                // Large cards take longer. Keep listings under about 5% of the time.
+                let pause = max(snapshot.complete ? 10_000 : 30_000, (end - start) * 20)
+                nextScan = .now + .milliseconds(pause)
+                for location in ledger.unread.prefix(50) {
+                    try admitScan()
+                    guard let info = try? await session.getObjectInfo(handle: location.handle) else { continue }
+                    ledger.classify(location, as: CardLedger.kind(format: info.objectFormat, filename: info.filename))
+                }
+                cards = ledger.audit
+            } catch {
+                cards = ledger.audit
+                wantedScan = .now
+            }
+        }
+    }
+
     func detach(loss: PreviewLoss?) async {
         attached = false
         controls.stopWork()
         idlePolling?.cancel()
         idlePolling = nil
         poll?.cancel()
+        scan?.cancel()
         if let loss, let transport, !active {
             controls.noteLoss(loss, trace: await transport.trace)
         }
         if let loss { run?.loss = loss }
         stop(.lost)
         await poll?.value
+        await scan?.value
         await cleanup?.value
         handles.removeAll()
         await controls.drain()

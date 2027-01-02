@@ -33,13 +33,14 @@ struct ConnectionAttempt: Identifiable, Codable {
     var endMS: Int?
     var wifi: WiFiObservation.Sample?
     var signals: CaptureSignals?
+    var cards: CardAudit?
     var lastEventPollMS: Int?
     var lastEventPollRTT: Int?
 
     enum CodingKeys: String, CodingKey {
         case id = "run_id"
         case date, route, kind, elapsedMS, approvalMS, outcome, stage
-        case sessionID, loss, endMS, wifi, signals, lastEventPollMS, lastEventPollRTT
+        case sessionID, loss, endMS, wifi, signals, cards, lastEventPollMS, lastEventPollRTT
     }
 }
 
@@ -329,6 +330,7 @@ final class ConnectionModel: ObservableObject {
             row.endMS = endMS
             row.wifi = wifi.sample
             row.signals = preview.signals
+            row.cards = preview.cards
             row.lastEventPollMS = lastPoll
             row.lastEventPollRTT = rtt
             attempts[index] = row
@@ -462,6 +464,7 @@ final class ConnectionModel: ObservableObject {
             if attempt.sessionID != nil, attempt.endMS == nil, preview.attached,
                attempt.id == attempts.first?.id {
                 attempt.signals = preview.signals
+                attempt.cards = preview.cards
             }
             return try? String(decoding: encoder.encode(attempt), as: UTF8.self)
         }.joined(separator: "\n")

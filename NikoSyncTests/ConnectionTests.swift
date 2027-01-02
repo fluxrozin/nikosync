@@ -45,6 +45,10 @@ private actor CameraScript {
     var captureSorts: [UInt32] = []
     var eventQueue: [Data] = []
     var supportsQueue = false
+    var files: [UInt32: String] = [1: "A_0001.JPG"]
+    var refuseListing = false
+    func store(_ handle: UInt32, _ name: String) { files[handle] = name }
+    func refuseListings(_ value: Bool) { refuseListing = value }
     func enqueue(_ bytes: [UInt8]) {
         supportsQueue = true
         eventQueue.append(Data(bytes))
@@ -182,7 +186,21 @@ private actor CameraScript {
                 return PTPIPTransactionResult(operationResponse: denied, data: Data())
             }
         case .openSession, .closeSession, .confirmPairing,
-             .getVendorStorageIDs, .getVendorPropCodes: break
+             .getVendorPropCodes: break
+        case .getVendorStorageIDs: data = Data([0,0,0,0])
+        case .getObjectHandles:
+            if refuseListing {
+                let busy = try PTPOperationResponse(payloadBytes: [0x19,0x20,1,0,0,0])
+                return PTPIPTransactionResult(operationResponse: busy, data: Data())
+            }
+            data = Data([UInt8(files.count),0,0,0])
+            for handle in files.keys.sorted() { data += Data([UInt8(handle),0,0,0]) }
+        case .getObjectInfo:
+            let name = try XCTUnwrap(files[key])
+            data = Data(repeating: 0, count: 52)
+            data.append(UInt8(name.utf16.count + 1))
+            data.append(name.data(using: .utf16LittleEndian)!)
+            data += Data([0,0,0])
         default: XCTFail("Unexpected operation: \(op)")
         }
         let reply = try PTPOperationResponse(payloadBytes: [1,0x20,1,0,0,0])
@@ -787,6 +805,55 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { preview.attached }
         XCTAssertEqual(preview.signals.additions, 0)
         model.disconnect()
+    }
+
+    func testCardDifferenceRecoversSilentFilesAndKeepsNamesPrivate() async throws {
+        let script = CameraScript()
+        await script.enqueue([0,0,0,0])
+        let model = makeModel(script)
+        try await approve(model)
+        let preview = model.preview
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.baseline, 1)
+        XCTAssertEqual(preview.cards.incomplete, 0)
+        await script.store(17, "A_0002.JPG")
+        await script.store(18, "A_0002.NEF")
+        preview.receive(PTPEvent(eventCode: 0x4002, parameters: [17]), pushed: true)
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.raw == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.added, 2)
+        XCTAssertEqual(preview.cards.notified, 1)
+        XCTAssertEqual(preview.cards.silent, 1)
+        XCTAssertEqual(preview.cards.jpeg, 1)
+        // A refused listing is not an empty card.
+        await script.refuseListings(true)
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.incomplete == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.removed, 0)
+        XCTAssertEqual(preview.cards.added, 2)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        XCTAssertEqual(model.attempts.first?.cards?.silent, 1)
+        XCTAssertFalse(model.report.contains("A_0002"))
+    }
+
+    func testCardListingStaysOffTheLinkDuringLiveView() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        await script.store(7, "A_0002.JPG")
+        await script.enqueue([1,0,0,0, 2,64,1,0, 7,0,0,0])
+        try await waitFor(model) { preview.signals.additions == 1 }
+        preview.requestScan()
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(preview.cards.scans, 1)
+        preview.stop()
+        try await waitFor(model) { preview.cards.notified == 1 }
+        XCTAssertEqual(preview.cards.added, 1)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
     }
 
     func testNikonQueueCrossesPreviewBoundariesWithoutResettingSession() async throws {

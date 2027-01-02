@@ -362,13 +362,30 @@ struct CaptureSignalView: View {
 
     var body: some View {
         let events = preview.signals
+        let cards = preview.cards
         VStack(alignment: .leading, spacing: 4) {
             Text("撮影通知 · 今回の接続").font(.subheadline.bold())
             Text("新規ID \(events.additions)　重複 \(events.duplicates)　完了通知 \(events.completions)")
                 .monospacedDigit()
-            Text(events.polling ? "RAW＋JPEG などで撮影枚数と異なります。カード照合前の値です。"
+            Text(events.polling ? "RAW＋JPEG などで撮影枚数と異なります。"
                                 : "GetEventEx 非対応。プッシュ通知のみ集計します。")
                 .foregroundStyle(.secondary)
+            Divider()
+            Text("カード照合 · LV 停止中").font(.subheadline.bold())
+            if cards.scans == 0 {
+                Text("基準一覧を取得していません。取得が終わるまで撮影を待ってください。")
+            } else {
+                Text("新規 \(cards.added)　通知あり \(cards.notified)　通知が後 \(cards.late)　通知なし \(cards.silent)")
+                    .monospacedDigit()
+                Text("JPEG \(cards.jpeg)　RAW \(cards.raw)　HEIF \(cards.heif)　動画 \(cards.movie)　他 \(cards.other)　種別未取得 \(cards.unread)")
+                    .monospacedDigit()
+                Text("カードにない通知 \(cards.unlisted)　新旧不明 \(cards.uncertain)　削除 \(cards.removed)　カード変更 \(cards.cardChanges)")
+                    .monospacedDigit()
+                Text("基準 \(cards.baseline)件　照合 \(cards.scans)回（不完全 \(cards.incomplete)）　所要 \(cards.durationMS ?? 0) ms")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            Button(preview.scanning ? "照合中…" : "今すぐ照合") { preview.requestScan() }
+                .disabled(!preview.attached || preview.active || preview.scanning)
         }.font(.footnote)
     }
 }
