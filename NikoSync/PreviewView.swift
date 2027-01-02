@@ -350,6 +350,7 @@ struct PreviewView: View {
                         Toggle("即時タッチAF（操作欄は2本指タップ）", isOn: $immediateAF)
                     }
                     Text(modeHint).font(.callout)
+                    ShotReviewView(review: preview.review)
                     CaptureSignalView(preview: preview)
                 } else {
                     Text("未接続の基準試験").font(.headline)

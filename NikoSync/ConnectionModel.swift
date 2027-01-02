@@ -427,6 +427,7 @@ final class ConnectionModel: ObservableObject {
         defaults.removeObject(forKey: "zrProfile")
         preview.clearHistory()
         preview.controls.clear()
+        preview.review.clearHistory()
         profile = nil
         useExistingSetup = false
         host = ""

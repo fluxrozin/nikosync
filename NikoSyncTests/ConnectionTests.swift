@@ -1,4 +1,5 @@
 import XCTest
+import ImageIO
 import UIKit
 import OpenCineNikon
 @testable import NikoSync
@@ -47,7 +48,20 @@ private actor CameraScript {
     var supportsQueue = false
     var files: [UInt32: String] = [1: "A_0001.JPG"]
     var refuseListing = false
-    func store(_ handle: UInt32, _ name: String) { files[handle] = name }
+    var contents: [UInt32: Data] = [:]
+    var thumbs: [UInt32: Data] = [:]
+    var dates: [UInt32: String] = [:]
+    var partialHandles: [UInt32] = []
+    func store(_ handle: UInt32, _ name: String, image: Data = Data(), thumb: Data? = nil, date: String = "") {
+        files[handle] = name
+        contents[handle] = image
+        thumbs[handle] = thumb
+        dates[handle] = date
+    }
+    private func refused(_ code: UInt8) throws -> PTPIPTransactionResult {
+        PTPIPTransactionResult(operationResponse: try PTPOperationResponse(payloadBytes: [code,0x20,1,0,0,0]),
+                               data: Data())
+    }
     var vacant: [UInt32: UInt8] = [:]
     /// Extra storage IDs, refused with 0x20xx like an empty slot on ZR.
     func vacate(_ stores: [UInt32: UInt8]) { vacant = stores }
@@ -114,8 +128,9 @@ private actor CameraScript {
         throw NativeCameraSessionError.connectionClosed
     }
 
-    func reply(_ op: PTPOperationCode, _ key: UInt32, _ value: Data?) async throws -> PTPIPTransactionResult {
+    func reply(_ op: PTPOperationCode, _ parameters: [UInt32], _ value: Data?) async throws -> PTPIPTransactionResult {
         operations.append(op)
+        let key = parameters.first ?? 0
         var data = Data()
         switch op {
         case .getDeviceInfo:
@@ -207,11 +222,24 @@ private actor CameraScript {
             data = Data([UInt8(files.count),0,0,0])
             for handle in files.keys.sorted() { data += Data([UInt8(handle),0,0,0]) }
         case .getObjectInfo:
-            let name = try XCTUnwrap(files[key])
+            guard let name = files[key] else { return try refused(0x09) }
             data = Data(repeating: 0, count: 52)
-            data.append(UInt8(name.utf16.count + 1))
-            data.append(name.data(using: .utf16LittleEndian)!)
-            data += Data([0,0,0])
+            let size = contents[key]?.count ?? 0
+            for byte in 0..<4 { data[8 + byte] = UInt8(size >> (8 * byte) & 0xFF) }
+            for text in [name, dates[key] ?? ""] {
+                guard !text.isEmpty else { data.append(0); continue }
+                data.append(UInt8(text.utf16.count + 1))
+                data.append(text.data(using: .utf16LittleEndian)!)
+                data += Data([0,0])
+            }
+        case .getThumb:
+            guard let thumb = thumbs[key] else { return try refused(0x10) }
+            data = thumb
+        case .getPartialObject:
+            partialHandles.append(key)
+            let image = contents[key] ?? Data()
+            let start = min(Int(parameters[1]), image.count)
+            data = Data(image[start..<min(start + Int(parameters[2]), image.count)])
         default: XCTFail("Unexpected operation: \(op)")
         }
         let reply = try PTPOperationResponse(payloadBytes: [1,0x20,1,0,0,0])
@@ -227,7 +255,7 @@ private struct ScriptTransport: CameraTransport {
     func executeTransaction(operationCode: PTPOperationCode, transactionID: UInt32?,
                             parameters: [UInt32], dataPhase: PTPDataPhase, dataOut: Data?,
                             deadline: Duration?) async throws -> PTPIPTransactionResult {
-        try await script.reply(operationCode, parameters.first ?? 0, dataOut)
+        try await script.reply(operationCode, parameters, dataOut)
     }
 }
 
@@ -846,6 +874,119 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { model.phase == .idle }
         XCTAssertEqual(model.attempts.first?.cards?.silent, 1)
         XCTAssertFalse(model.report.contains("A_0002"))
+    }
+
+    private func jpeg(_ width: Int, _ height: Int, _ color: UIColor = .cyan) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: width, height: height)
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.5) { ctx in
+            color.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private func added(_ handle: UInt32) -> PTPEvent { PTPEvent(eventCode: 0x4002, parameters: [handle]) }
+
+    func testReviewPrefersJPEGOfPairThenSwitchesToNextCut() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview, review = preview.review
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        await script.store(17, "A_0002.NEF", image: Data(repeating: 1, count: 4096), thumb: jpeg(160, 120))
+        await script.store(18, "A_0002.JPG", image: jpeg(2400, 1600), thumb: jpeg(160, 120))
+        preview.receive(added(17), pushed: false)
+        preview.receive(added(18), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .sharp }
+        XCTAssertEqual(review.photo?.width, 2400)
+        XCTAssertEqual(review.photo?.sharp, true)
+        XCTAssertEqual(review.current?.source, .display)
+        XCTAssertNotNil(review.current?.thumbnailMS)
+        XCTAssertEqual(review.history.count, 1)
+        let first = review.current?.run_id
+        await script.store(19, "A_0003.JPG", image: jpeg(1600, 2400), thumb: jpeg(120, 160))
+        preview.receive(added(19), pushed: false)
+        try await waitFor(model) { review.current?.run_id != first && review.current?.outcome == .sharp }
+        XCTAssertEqual(review.photo?.height, 2400)
+        XCTAssertEqual(review.current?.imagePortrait, true)
+        XCTAssertEqual(review.current?.thumbnailPortrait, true)
+        // The same file announced again is not a new cut.
+        preview.receive(added(18), pushed: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(review.photo?.height, 2400)
+        XCTAssertEqual(review.history.count, 2)
+        XCTAssertFalse(review.report.contains("A_000"))
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        XCTAssertNil(review.photo)
+    }
+
+    func testReviewNeverCountsThumbnailOrSmallImageAsSharp() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview, review = preview.review
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        // A RAW without an embedded preview keeps the camera thumbnail.
+        await script.store(17, "A_0002.NEF", image: Data(repeating: 1, count: 4096), thumb: jpeg(160, 120))
+        preview.receive(added(17), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .thumbnailOnly }
+        XCTAssertEqual(review.photo?.sharp, false)
+        await script.store(18, "A_0003.JPG", image: jpeg(640, 424), thumb: jpeg(160, 120))
+        preview.receive(added(18), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .small }
+        XCTAssertEqual(review.photo?.sharp, false)
+        // With neither image, the previous cut must leave the screen.
+        await script.store(19, "A_0004.JPG")
+        preview.receive(added(19), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .failed }
+        XCTAssertNil(review.photo)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testReviewWaitsForLiveViewAndIgnoresOlderSilentFile() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview, review = preview.review
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        await script.store(18, "A_0003.JPG", image: jpeg(2400, 1600), thumb: jpeg(160, 120), date: "20270103T100005")
+        preview.receive(added(18), pushed: false)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(review.current)
+        var reads = await script.partialHandles
+        XCTAssertTrue(reads.isEmpty)
+        preview.stop()
+        try await waitFor(model) { review.current?.outcome == .sharp }
+        let shown = review.current?.run_id
+        // Found only by the card difference, but taken before the displayed cut.
+        await script.store(17, "A_0002.JPG", image: jpeg(2000, 1000), thumb: jpeg(160, 120), date: "20270103T100001")
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.silent == 1 && !preview.scanning }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(review.current?.run_id, shown)
+        reads = await script.partialHandles
+        XCTAssertFalse(reads.contains(17))
+        // A newer silent file is shown.
+        await script.store(19, "A_0004.JPG", image: jpeg(2000, 1000), thumb: jpeg(160, 120), date: "20270103T100009")
+        preview.requestScan()
+        try await waitFor(model) { review.photo?.width == 2000 && review.current?.outcome == .sharp }
+        XCTAssertEqual(review.current?.announced, false)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testReviewDecoderAppliesOrientationAndLimitsMemory() async throws {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg(2400, 1600) as CFData, nil))
+        let output = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImageFromSource(target, source, 0, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let decoded = await ReviewDecoder.decode(output as Data, limit: 1200)
+        let photo = try XCTUnwrap(decoded)
+        XCTAssertEqual(photo.width, 1600)
+        XCTAssertEqual(photo.height, 2400)
+        XCTAssertEqual(photo.image.size, CGSize(width: 800, height: 1200))
+        let broken = await ReviewDecoder.decode(Data([0xFF, 0xD8, 1, 2]), limit: 1200)
+        XCTAssertNil(broken)
     }
 
     func testEmptySlotsDoNotMakeListingsIncomplete() async throws {

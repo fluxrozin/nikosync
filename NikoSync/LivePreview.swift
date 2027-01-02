@@ -135,6 +135,7 @@ final class LivePreview: ObservableObject {
     var active: Bool { phase != .idle }
 
     let controls: CameraControls
+    let review: ShotReview
     private let defaults: UserDefaults
     private var session: NativeCameraSession?
     private var transport: IdentifiedTransport?
@@ -151,6 +152,7 @@ final class LivePreview: ObservableObject {
 
     init(defaults: UserDefaults) {
         controls = CameraControls(defaults: defaults)
+        review = ShotReview(defaults: defaults)
         self.defaults = defaults
         size = LiveViewStreamPreset(rawValue: defaults.string(forKey: "previewSize") ?? "") ?? .balanced
         compression = LiveViewQualityBias(rawValue: defaults.string(forKey: "previewCompression") ?? "") ?? .balanced
@@ -172,12 +174,14 @@ final class LivePreview: ObservableObject {
         cards = CardAudit()
         nextScan = .now
         wantedScan = nil
+        review.attach(session, transport, route) { [weak self] in self?.linkIsFree == true }
         idlePolling = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
                 if self?.active == false {
                     self?.pollIfDue()
                     self?.scanIfDue()
+                    self?.review.pump()
                 }
             }
         }
@@ -193,6 +197,7 @@ final class LivePreview: ObservableObject {
                 if handles.insert(handle).inserted { signals.additions += 1 }
                 else { signals.duplicates += 1 }
                 ledger.announce(handle, at: ms)
+                review.note(handle, at: ms, announced: true)
                 cards = ledger.audit
             } else { signals.missingHandle += 1 }
         case .captureComplete: signals.completions += 1
@@ -233,20 +238,20 @@ final class LivePreview: ObservableObject {
         scanIfDue()
     }
 
-    private var mayScan: Bool {
+    private var linkIsFree: Bool {
         attached && phase == .idle && !controls.working && controls.recording != true
     }
 
     // Stop between PTP transactions when a control, LV or movie needs the link.
     private func admitScan() throws {
-        guard !Task.isCancelled, mayScan else { throw CancellationError() }
+        guard !Task.isCancelled, linkIsFree else { throw CancellationError() }
     }
 
     // Read-only listing, with LV off. Notifications can be lost, so a periodic
     // difference runs even when nothing was announced.
     private func scanIfDue() {
         let due = min(wantedScan ?? nextScan, nextScan)
-        guard mayScan, scan == nil, ContinuousClock.now >= due,
+        guard linkIsFree, scan == nil, ContinuousClock.now >= due,
               let session, let transport else { return }
         wantedScan = nil
         scanning = true
@@ -273,6 +278,10 @@ final class LivePreview: ObservableObject {
                 // Large cards take longer. Keep listings under about 5% of the time.
                 let pause = max(complete ? 10_000 : 30_000, (end - start) * 20)
                 nextScan = .now + .milliseconds(pause)
+                // Already announced files are ignored here.
+                for location in ledger.unread {
+                    review.note(location.handle, at: end, announced: false)
+                }
                 for location in ledger.unread.prefix(50) {
                     try admitScan()
                     guard let info = try? await session.getObjectInfo(handle: location.handle) else { continue }
@@ -300,6 +309,7 @@ final class LivePreview: ObservableObject {
         stop(.lost)
         await poll?.value
         await scan?.value
+        await review.detach()
         await cleanup?.value
         handles.removeAll()
         await controls.drain()

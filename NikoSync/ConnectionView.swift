@@ -26,6 +26,7 @@ struct ConnectionView: View {
                             .bold().frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    ShotReviewView(review: model.preview.review)
                     CaptureSignalView(preview: model.preview)
                     details(info)
                     Button("切断", role: .destructive) { model.disconnect() }
@@ -33,7 +34,7 @@ struct ConnectionView: View {
                     Button("キャンセル", role: .cancel) { model.disconnect() }
                 }
             } header: {
-                Text("M0-4   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
+                Text("M0-6   /   Wi-Fi 接続   ·   Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")")
             }
             if model.phase.canStart {
                 setup
@@ -45,6 +46,7 @@ struct ConnectionView: View {
                         .accessibilityIdentifier("offlineControls")
                 }
                 NavigationLink("操作試験の記録") { ControlHistory(controls: model.preview.controls) }
+                NavigationLink("写真表示の記録") { ReviewHistory(review: model.preview.review) }
                 NavigationLink("ライブビュー試験の記録") { PreviewHistory(preview: model.preview) }
                 NavigationLink("接続試験の記録（\(model.attempts.count)）") {
                     HistoryView(model: model)
