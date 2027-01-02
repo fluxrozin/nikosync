@@ -48,6 +48,9 @@ private actor CameraScript {
     var files: [UInt32: String] = [1: "A_0001.JPG"]
     var refuseListing = false
     func store(_ handle: UInt32, _ name: String) { files[handle] = name }
+    var vacant: [UInt32: UInt8] = [:]
+    /// Extra storage IDs, refused with 0x20xx like an empty slot on ZR.
+    func vacate(_ stores: [UInt32: UInt8]) { vacant = stores }
     func refuseListings(_ value: Bool) { refuseListing = value }
     func enqueue(_ bytes: [UInt8]) {
         supportsQueue = true
@@ -187,8 +190,16 @@ private actor CameraScript {
             }
         case .openSession, .closeSession, .confirmPairing,
              .getVendorPropCodes: break
-        case .getVendorStorageIDs: data = Data([0,0,0,0])
+        case .getVendorStorageIDs:
+            data = Data([UInt8(vacant.count),0,0,0])
+            for id in vacant.keys.sorted() {
+                data += Data([UInt8(id & 0xFF), UInt8(id >> 8 & 0xFF), UInt8(id >> 16 & 0xFF), UInt8(id >> 24)])
+            }
         case .getObjectHandles:
+            if let code = vacant[key] {
+                let absent = try PTPOperationResponse(payloadBytes: [code,0x20,1,0,0,0])
+                return PTPIPTransactionResult(operationResponse: absent, data: Data())
+            }
             if refuseListing {
                 let busy = try PTPOperationResponse(payloadBytes: [0x19,0x20,1,0,0,0])
                 return PTPIPTransactionResult(operationResponse: busy, data: Data())
@@ -835,6 +846,37 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { model.phase == .idle }
         XCTAssertEqual(model.attempts.first?.cards?.silent, 1)
         XCTAssertFalse(model.report.contains("A_0002"))
+    }
+
+    func testEmptySlotsDoNotMakeListingsIncomplete() async throws {
+        let script = CameraScript()
+        await script.enqueue([0,0,0,0])
+        // ZR returned both refusals on every listing (M05-AP-02).
+        await script.vacate([0x0002_0001: 0x13, 0x0003_0001: 0x08])
+        let model = makeModel(script)
+        try await approve(model)
+        let preview = model.preview
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.incomplete, 0)
+        XCTAssertEqual(preview.cards.baseline, 1)
+        // A complete listing can now tell that an announced file is absent.
+        preview.receive(PTPEvent(eventCode: 0x4002, parameters: [99]), pushed: true)
+        try await Task.sleep(for: .milliseconds(5))
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.scans == 2 && !preview.scanning }
+        XCTAssertEqual(preview.cards.unlisted, 1)
+        // Busy on the real card is still a failure, not a removed card.
+        await script.refuseListings(true)
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.incomplete == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.cardChanges, 0)
+        await script.refuseListings(false)
+        await script.vacate([0x0001_0001: 0x13])
+        preview.requestScan()
+        try await waitFor(model) { preview.cards.cardChanges == 1 && !preview.scanning }
+        XCTAssertEqual(preview.cards.incomplete, 1)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
     }
 
     func testCardListingStaysOffTheLinkDuringLiveView() async throws {

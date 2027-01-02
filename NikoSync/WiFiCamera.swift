@@ -252,6 +252,9 @@ actor IdentifiedTransport: CameraTransport {
     private var clockMS: Int { milliseconds(since: connectedAt) }
     private(set) var lastImageMS: Int?
     private(set) var eventPollLostLink = false
+    /// Storage IDs the body lists but answers as holding no card. ZR reports
+    /// such IDs on every listing. Busy or failed replies never belong here.
+    private(set) var emptyStores = Set<UInt32>()
     private(set) var lastEventPollMS: Int?
     private(set) var lastEventPollRTT: Int?
     var movieState: Bool? { recording ? true : (recordingKnown ? false : nil) }
@@ -440,7 +443,15 @@ actor IdentifiedTransport: CameraTransport {
         }
         let response = reply.operationResponse.responseCode
         let duration = clockMS - start
-        if response != .ok {
+        var emptyStore = false
+        if op == .getObjectHandles, let storage = parameters.first {
+            // Store_Not_Available and Invalid_StorageID.
+            emptyStore = [0x2013, 0x2008].contains(reply.operationResponse.rawResponseCode)
+            if emptyStore { emptyStores.insert(storage) } else { emptyStores.remove(storage) }
+        }
+        if emptyStore {
+            // Expected on every listing. Keep room in the short trail.
+        } else if response != .ok {
             trace.note(.refused, at: clockMS, code: op.rawValue,
                        response: reply.operationResponse.rawResponseCode, durationMS: duration)
         } else if retries > 0 {

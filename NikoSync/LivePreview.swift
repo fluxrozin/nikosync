@@ -261,15 +261,17 @@ final class LivePreview: ObservableObject {
                     guard let self else { throw CancellationError() }
                     try await self.admitScan()
                 }
+                let failed = snapshot.failedStorages.subtracting(await transport.emptyStores)
+                let complete = snapshot.storageListAuthoritative && failed.isEmpty
                 try Task.checkCancellation()
                 let end = milliseconds(since: transport.connectedAt)
                 var listing: [UInt32: Set<UInt32>] = [:]
                 for storage in snapshot.authoritativeStorages { listing[storage] = [] }
                 for item in snapshot.handles { listing[item.storageID]?.insert(item.handle) }
-                ledger.absorb(listing, complete: snapshot.complete, startMS: start, endMS: end)
+                ledger.absorb(listing, complete: complete, startMS: start, endMS: end)
                 cards = ledger.audit
                 // Large cards take longer. Keep listings under about 5% of the time.
-                let pause = max(snapshot.complete ? 10_000 : 30_000, (end - start) * 20)
+                let pause = max(complete ? 10_000 : 30_000, (end - start) * 20)
                 nextScan = .now + .milliseconds(pause)
                 for location in ledger.unread.prefix(50) {
                     try admitScan()
