@@ -44,11 +44,11 @@ macOS ランナーがリポジトリのルートで実行する手順は次の�
 | 手順 | 確認内容 |
 |---|---|
 | `bash scripts/ios.sh resolve` | Xcode・Swift・SDK の版を出力し、OpenCine のチェックアウトを依存ロック、表示用 SHA、同梱する LICENSE・NOTICE と照合 |
-| `bash scripts/ios.sh test` | 利用可能な iPhone Simulator で Debug のアプリを起動し、[オフライン診断](../NikoSyncTests/NikoSyncTests.swift)と[接続状態・模擬 PTP 応答](../NikoSyncTests/ConnectionTests.swift)を XCTest で確認 |
+| `bash scripts/ios.sh test` | 利用可能な iPhone Simulator で Debug のアプリを起動し、[オフライン診断](../NikoSyncTests/NikoSyncTests.swift)と[接続状態・模擬 PTP 応答](../NikoSyncTests/ConnectionTests.swift)を XCTest で確認。[回転試験](../NikoSyncUITests/RotationTests.swift)では未接続の操作画面を左右の横向きと縦向きにする |
 
 実機向けの Release ビルドは、このワークフローでは行わない。[TestFlight ワークフロー](../.github/workflows/testflight.yml)がアーカイブと署名をし、[IPA の検査](../scripts/verify_ipa.py)で対象機器・識別子・SDK・同梱ファイルを、`codesign` で署名を確かめる。送信せずに実機向けビルドだけを試すときは `upload` をオフにする。
 
-M0-2 と M0-3 は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
+M0-2 以降は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
 
 「オフライン診断とビルド情報」→「OpenCine とライセンス」から、採用モジュールと [LICENSE](../NikoSync/ThirdPartyNotices/OpenCine/LICENSE)・[NOTICE](../NikoSync/ThirdPartyNotices/OpenCine/NOTICE) を確認できる。
 

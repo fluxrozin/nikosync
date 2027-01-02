@@ -47,6 +47,44 @@ M0-2 の実機で探索と承認後の接続に失敗したため、固定版 Op
 
 OpenZCine の映像合成、他端末への配信、HDMI 入力は取り込まない。上流での動作例は NikoSync の実機試験とは別に扱う。[実機試験手順](m0/live-view.md)を参照。
 
+## M0-4 の本体操作・撮影制御・通信断
+
+| 調査箇所 | 0.4.0 での扱い |
+|---|---|
+| OpenZCine の[静止画モード再入場](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L10837-L10855)と[連写時の制御権取得](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L13924-L13964)、SDK の[リモート固定](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L768-L812) | アプリの Remote 選択時にリモート固定を行わない。単写には連写用のモード変更や設定書込みを加えない。本体ダイヤルが維持されるかは実測する |
+| OpenZCine の[フレーム間の AF 位置変更と駆動](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9656-L9698)と SDK の[AF モード別判定](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/StillCapture.swift#L208-L244) | 実際の表示範囲を逆変換し、ヘッダーで得た座標系に限り送信。静止画と動画で AF モードを読み分け、位置変更と駆動を区別 |
+| SDK の[単写と準備完了確認](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L435-L473)、[録画指令](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L545-L591)、[設定の読書き](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L671-L732) | 接続照合済みのセッションで利用者が明示的に選んだ指令を実行。アプリが開始した録画だけ停止可。絞りは書込み可能な列挙値だけを試す |
+| OpenZCine の[イベント受信と切断](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9320-L9368)、SDK の[生存確認応答](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPTransport.swift#L482-L502) | イベント読出しは既存の1か所を維持。アイドルのタイムアウトは無視し、終了と受信したイベントの種類を記録する |
+| SDK の[リンク喪失の分類](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonLiveViewPump.swift#L29-L48)と[映像再開・復旧要求の分岐](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonMonitorRuntime.swift#L353-L405) | イベント側と映像側を別記。固定版の復旧要求の分類には理由文字列の既知部分だけを照合し、未知の理由は other とする。通信層の型付きエラーと数値応答を別に残す。SDK 更新時に分類を再試験する |
+
+### 通信断後の復帰と撮影通知（0.4.6）
+
+- OpenZCine は[複数の通信断の報告をまとめる](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L8370-L8396)。[イベント受信の終了も復帰の契機にする](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9320-L9364)。NikoSync は復帰後の再操作を利用者に委ねる。
+- SDK は[イベントの生存確認に応答する](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPTransport.swift#L482-L500)。[受信中のタスク取消](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPTransport.swift#L749-L760)は [shutdown で受信を中断する](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPTransport.swift#L652-L667)。終了順序だけから両方のソケットをカメラが切ったとは判定できない。
+- [撮影通知をフレーム間で読む処理](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9741-L9766)と[キューを消費する SDK の実装](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L324-L341)を確認した。NikoSync は LV 停止中も同じ読み手を使う。取得間隔は独自設定。
+- AF は下記の位置変更直後に駆動する順序に合わせた。再タップでの位置補正と即時タッチ AF の2本指操作は NikoSync 独自の試験。
+
+### 全画面タッチ AF と新しいタップの優先（0.4.5）
+
+- OpenZCine の[映像とタッチ操作の構成](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/MonitorExperience.swift#L277-L334)では AF の有効状態と操作欄の表示を分けている。表示切替には OpenZCine がスワイプ、NikoSync がダブルタップを使う。
+- [位置変更と駆動](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9656-L9733)で新しいタップを前の駆動結果の確認より先に扱う。NikoSync もタッチ AF だけは前回の `DeviceReady` を前提にしない。位置変更時の一時的な拒否は [SDK の処理](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L743-L766)に任せる。
+- [実機から戻る枠を描く方針](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L11950-L11959)を維持した。駆動前に枠のずれを測り小さなずれを1回補正する処理は NikoSync 独自の実験で、実機での効果は未確認。
+
+### 主 AF 枠とピントを維持する単写（0.4.4）
+
+- [OpenCine のヘッダー定義](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPLiveViewObject.swift#L201-L206)と [OpenZCine の枠表示](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NikonFocusMarks.swift#L58-L78)で先頭が主 AF 枠、後続が被写体の枠と確認した。[タップの座標変換](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L11788-L11822)と同様に描画された映像領域を基準とし、表示切替で領域が変わったら再描画まで入力を見送る。
+- OpenZCine は[手動でピントを決めたときとフォーカススタック時](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L13950-L13961)に再 AF を省く。NikoSync では撮影ごとに明示的に選ぶ。SDK の [CaptureSort](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/StillCapture.swift#L142-L149) は通常が `0xFFFFFFFE`、ピント維持が `0xFFFFFFFF`。AF モードでも再 AF を省けるかは SDK 側でも実機確認事項になっている。
+
+### タッチ AF と単写の完了確認（0.4.3）
+
+- OpenZCine は [AF 駆動後](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L9699-L9733)と[撮影後](https://github.com/erik-sutton95/OpenZCine/blob/f472d186bf79dfcb137d8f98926c4103e16676e9/ios/Runner/NativeAppRoot.swift#L13976-L14009)に、フレーム間で1回ずつ準備状態を問い合わせる。NikoSync も LV 中に完了まで待つループを外した。AF の結果は利用者に明示するため、回数を4回に固定せず、時間を基準に確認する。
+- [映像の先読み](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NikonLiveViewPump.swift#L168-L202)と[通信の直列化](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPIPTransport.swift#L362-L377)を確認した。アプリは次の JPEG 展開完了を待たずに操作を開始する。撮影設定の事前確認と録画中の保護は維持する。
+- SDK は [AF 枠を拡大範囲の座標に変換](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/PTPLiveViewObject.swift#L704-L728)し、[位置変更時に全体座標に戻す](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L743-L755)。NikoSync は表示の回転・切り抜きを補正し、表示後に拡大範囲が移動した場合は古いタップを破棄する。
+
+### ビルド8の通信断で分かること
+
+[M03-AP-03](m0/results.md) の `lost` は [0.3.1 のイベント監視終了](https://github.com/fluxrozin/nikosync/blob/1f1123781d1eb1ba59e833a8e507f70c3b351457/NikoSync/ConnectionModel.swift#L262-L284)と[映像側の復旧要求](https://github.com/fluxrozin/nikosync/blob/1f1123781d1eb1ba59e833a8e507f70c3b351457/NikoSync/LivePreview.swift#L173-L187)で共通だった。描画済みで再開試行0回のため、最初のフレームの失敗、再開失敗、複数回の停止から復旧を断念した経路は該当しない。映像取得中のリンク喪失またはイベント受信側の異常終了が残る。単に映像取得が Busy を返しただけなら、固定版では再開試行を経る。今回の切断を Busy や特定の本体操作のせいと断定できない。新しい[実機試験](m0/controls.md)では、各操作の目印と両経路の記録を突き合わせる。
+
 ## 表示と保存を分ける根拠
 
 1. **イベントの読み出し**　GetEventExは読み出し時にキューをクリアする。[実装](https://github.com/erik-sutton95/OpenCine/blob/0a4d93f49f60c0473d78551e57caebb2ed84eab3/Sources/OpenCineNikon/NativeCameraSession.swift#L324-L339) はエラーや正常応答以外でも空配列を返す。端末側で「新着なし」と「読み出し失敗」を区別できない場合があり、イベントだけで全件転送の完了を判定できない。
