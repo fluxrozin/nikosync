@@ -1,9 +1,9 @@
-"""Check an iPhone IPA on macOS or Linux without extracting it.
+"""Check an App Store IPA on macOS or Linux without extracting it.
 
-python3 scripts/verify_ipa.py [--signed] path/to/NikoSync.ipa
+python3 scripts/verify_ipa.py path/to/NikoSync.ipa
 """
-import argparse
 import plistlib
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -11,25 +11,22 @@ APP = "Payload/NikoSync.app/"
 SOURCE = Path(__file__).resolve().parents[1] / "NikoSync"
 
 
-def verify(path, signed=False):
+def verify(path):
     with ZipFile(path) as ipa:
         files = ipa.namelist()
         if ipa.testzip() or len(files) != len(set(files)):
             raise ValueError("Corrupt or duplicate archive entries")
         banned = [".xctest", ".cube", "sentry", "openzcine"]
-        if not signed:
-            banned += ["_codesignature", ".mobileprovision"]
         for name in files:
             # An App Store export also carries symbol files beside Payload.
-            inside = name == "Payload/" or name.startswith(APP) or signed and name.startswith("Symbols/")
+            inside = name == "Payload/" or name.startswith(APP) or name.startswith("Symbols/")
             if not inside or ".." in Path(name).parts:
                 raise ValueError(f"Unexpected archive path: {name}")
             if any(part in name.lower() for part in banned):
                 raise ValueError(f"Unexpected resource: {name}")
-        if signed:
-            for name in ["_CodeSignature/CodeResources", "embedded.mobileprovision"]:
-                if APP + name not in files:
-                    raise ValueError(f"Missing {name}")
+        for name in ["_CodeSignature/CodeResources", "embedded.mobileprovision"]:
+            if APP + name not in files:
+                raise ValueError(f"Missing {name}")
 
         info = plistlib.loads(ipa.read(APP + "Info.plist"))
         expected = {
@@ -68,8 +65,6 @@ def verify(path, signed=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--signed", action="store_true", help="expect an App Store signature and profile")
-    parser.add_argument("ipa")
-    arguments = parser.parse_args()
-    verify(arguments.ipa, arguments.signed)
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python3 scripts/verify_ipa.py path/to/NikoSync.ipa")
+    verify(sys.argv[1])

@@ -21,19 +21,19 @@ M0 着手時は短い実行計画を示し、固定版の依存、実装、ラ�
 
 ## ビルド環境と実機確認（決定）
 
-手元の Mac は使わない。当面は有料の Apple Developer Program に加入せず、TestFlight も使用しない。自分の iPhone で検証するため、CI の成果物は未署名 IPA とする。
+手元の Mac は使わない。有料の Apple Developer Program を利用し、自分の iPhone には TestFlight の内部テストで配布する。
 
 | 環境 | 作業 |
 |---|---|
 | Windows 11・WSL2 Ubuntu | 編集、Git 操作、Apple 環境に依存しないテスト、匿名化した結果の集計 |
-| GitHub Actions の macOS ランナー（GitHub 提供） | Xcode で依存解決、Simulator 試験、汎用 iOS 端末向けビルド。未署名 IPA を Actions の成果物として保存 |
-| Windows 11 | 対象ビルドの IPA をダウンロードし、導入ツールで署名して手元の iPhone にインストール |
+| GitHub Actions の macOS ランナー（GitHub 提供） | Xcode 27.2 で依存解決と Simulator 試験。別のワークフローで実機向けのビルド、署名、App Store Connect への送信 |
+| App Store Connect と TestFlight | ビルドを内部テストに割り当て、手元の iPhone にインストール |
 | 手元の iPhone と Nikon ZR | 起動、接続、撮影、転送、性能の実測。診断画面と匿名ログで挙動を確認 |
 
 - 純粋な状態遷移、台帳、照合ロジック、ログ集計等は可能な範囲でLinuxでもテストできるように分ける。Darwin依存のセッション、ImageCaptureCore、SwiftUIをLinuxで動かせると仮定しない。
 - macOSランナーの待ち時間を考慮し、軽い検査とApple環境必須の検査を分ける。SwiftPMのキャッシュキーには依存ロック、Xcode、OS、アーキテクチャを含める。重複する通常ビルドの取消、手動起動、対象パス、テストの分割を検討する。
 - CIには実在する共有scheme、利用可能な Simulator、Xcode版、依存解決、テスト、汎用端末ビルド、結果の保存を設定する。READMEに実際に使ったコマンドと未実行コマンドを区別して記載。不要な有料ランナーや大量ジョブを自動起動しない。
-- Apple Account の認証情報、署名鍵、プロビジョニングプロファイルはリポジトリ、CI、成果物に入れない。Apple へのアップロード工程は設けない。
+- 署名鍵、プロビジョニングプロファイル、App Store Connect の API キーは GitHub の Secrets だけに登録し、リポジトリ、ログ、成果物に入れない。Apple Account のパスワードは CI で使わない。Apple への送信は、TestFlight ワークフローを手動で実行し `upload` をオンにしたときだけ行う。
 
 ## ビルドとテスト
 
@@ -44,24 +44,19 @@ macOS ランナーがリポジトリのルートで実行する手順は次の�
 | 手順 | 確認内容 |
 |---|---|
 | `bash scripts/ios.sh resolve` | Xcode・Swift・SDK の版を出力し、OpenCine のチェックアウトを依存ロック、表示用 SHA、同梱する LICENSE・NOTICE と照合 |
-| `bash scripts/ios.sh package` | 共有スキーム NikoSync の Release を実機用にビルドし、署名の有無、プラットフォーム、リンク先、IPA の内容を確認 |
-| Actions の成果物を保存 | `build/NikoSync-unsigned.ipa` をそのまま14日間保存。ビルド番号は Actions の実行番号。SHA-256 はビルドログに出力 |
 | `bash scripts/ios.sh test` | 利用可能な iPhone Simulator で Debug のアプリを起動し、[オフライン診断](../NikoSyncTests/NikoSyncTests.swift)と[接続状態・模擬 PTP 応答](../NikoSyncTests/ConnectionTests.swift)を XCTest で確認 |
 
-IPA のアップロード後にテストを行う。実行結果ではテスト工程の成否も確認する。取得した IPA は WSL2 でも `python3 scripts/verify_ipa.py <IPAのパス>` で対象機器・識別子・同梱ファイルを再検査できる。署名そのものはランナーの `codesign` で確認する。
+実機向けの Release ビルドは、このワークフローでは行わない。[TestFlight ワークフロー](../.github/workflows/testflight.yml)がアーカイブと署名をし、[IPA の検査](../scripts/verify_ipa.py)で対象機器・識別子・SDK・同梱ファイルを、`codesign` で署名を確かめる。送信せずに実機向けビルドだけを試すときは `upload` をオフにする。
 
 M0-2 と M0-3 は、[Info.plist](../NikoSync/Info.plist) にローカルネットワークの利用説明と Bonjour の `_ptp._tcp` を宣言する。IPA 検査ではこの2項目と余分な用途説明がないことを確認する。Wi-Fi 参加は手動で、USB、位置情報、内蔵カメラ、写真ライブラリへのアクセスは要求しない。起動だけで探索を始めない。
 
 「オフライン診断とビルド情報」→「OpenCine とライセンス」から、採用モジュールと [LICENSE](../NikoSync/ThirdPartyNotices/OpenCine/LICENSE)・[NOTICE](../NikoSync/ThirdPartyNotices/OpenCine/NOTICE) を確認できる。
 
-## 未署名 IPA からの実機導入（未検証）
+## 実機への導入
 
-[通常の iOS は実行コードに署名を要求する](https://support.apple.com/guide/security/app-code-signing-process-sec7c917bf14/web)。未署名の状態で Windows に渡し、iPhone への導入時に署名する。導入ツールの選定と NikoSync での動作確認は未完了。
+[TestFlight での配布](release.md)の手順で送信し、iPhone の TestFlight アプリから入れる。起動したら「オフライン診断とビルド情報」で版とビルド番号を照合する。ローカルネットワークや USB カメラへのアクセスは実機で確認する。
 
-1. CI では実機向けのアプリを `Payload/NikoSync.app` として IPA にまとめ、ビルド識別子とともに保存する。Simulator 用アプリは含めない。
-2. Windows で対象の IPA を取得する。無料の Apple Account で署名・導入できる第三者製ツールの候補に [Sideloadly](https://sideloadly.io/) がある。利用前に認証情報の扱いを確認する。
-3. iPhone で必要に応じて [デベロッパモード](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/)を有効にし、起動したビルドの識別子を照合する。ローカルネットワークや USB カメラへのアクセスは実機で確認する。
-4. [無料アカウントのプロビジョニングプロファイルは発行から7日間有効](https://developer.apple.com/help/account/basics/about-your-developer-account)。コードに変更がなければ同じ IPA を使って署名を更新する。元のアプリを削除せずに更新し、設定・転送台帳・保存画像の引き継ぎを試験用データで確認する。
+TestFlight 版どうしの更新で、設定・転送台帳・保存画像を引き継げるかは未確認。元のアプリを削除せずに更新し、試験用データで確かめる。
 
 ## 検証版の実行時設定（提案・未採用）
 
@@ -71,7 +66,7 @@ M0-2 と M0-3 は、[Info.plist](../NikoSync/Info.plist) にローカルネッ�
 |---|---|
 | 表示倍率、ガイドの濃さ、表示 fps 上限 | あらかじめ用意した範囲で画面から即時変更 |
 | プレビュー寸法、差分照合の間隔、転送の分割サイズ | 設定を保存し、次の試行開始時に反映。進行中の撮影・転送には割り込まない |
-| Swift／SwiftUI の修正、新しい画面構造、通信・復旧ロジック、依存や権限の変更 | GitHub Actions で未署名 IPA を再生成し、Windows から署名・更新 |
+| Swift／SwiftUI の修正、新しい画面構造、通信・復旧ロジック、依存や権限の変更 | GitHub Actions でビルドし直し、TestFlight から更新 |
 
 たとえば M0-6 で同じ撮影条件のままプレビュー寸法を変え、鮮明表示までの時間と受信量を比較する。各試行の `run_id` にビルド識別子と適用した設定値を記録する。設定は既定値に戻せるようにし、必要なら「ファイル」から設定用 JSON を読み込めるようにする。
 

@@ -80,14 +80,14 @@ jobs:
           mv "$RUNNER_TEMP/app.mobileprovision" "$profiles/$profile.mobileprovision"
 
           # These settings reach every target, and a package must not get a profile, so look it up by target name.
-          # The same build number cannot be sent twice, so a rerun gets a new one too.
+          # A rerun keeps the run number, so start a new run to send another build.
           cat > "$RUNNER_TEMP/signing.xcconfig" <<XCCONFIG
           CODE_SIGN_STYLE = Manual
           DEVELOPMENT_TEAM = $team
           CODE_SIGN_IDENTITY = Apple Distribution
           PROFILE_FOR_NikoSync = $profile
           PROVISIONING_PROFILE_SPECIFIER = \$(PROFILE_FOR_\$(TARGET_NAME))
-          CURRENT_PROJECT_VERSION = $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT
+          CURRENT_PROJECT_VERSION = $GITHUB_RUN_NUMBER
           XCCONFIG
 
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
@@ -133,12 +133,12 @@ jobs:
           mv "$RUNNER_TEMP"/export/*.ipa "$RUNNER_TEMP/NikoSync.ipa"
       - name: Check the IPA
         run: |
-          python3 scripts/verify_ipa.py --signed "$RUNNER_TEMP/NikoSync.ipa"
+          python3 scripts/verify_ipa.py "$RUNNER_TEMP/NikoSync.ipa"
           unzip -q "$RUNNER_TEMP/NikoSync.ipa" -d "$RUNNER_TEMP/ipa"
           app="$RUNNER_TEMP/ipa/Payload/NikoSync.app"
           codesign --verify --deep --strict "$app"
           build=$(plutil -extract CFBundleVersion raw "$app/Info.plist")
-          [ "$build" = "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" ] || { echo "::error::Wrong build number: $build"; exit 1; }
+          [ "$build" = "$GITHUB_RUN_NUMBER" ] || { echo "::error::Wrong build number: $build"; exit 1; }
           echo "Signed $(plutil -extract CFBundleShortVersionString raw "$app/Info.plist") ($build)" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload to App Store Connect
         if: inputs.upload

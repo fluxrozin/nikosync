@@ -2,13 +2,13 @@
 
 [文書一覧](README.md) · [開発と配布](development.md)
 
-**実機への配布は TestFlight に一本化する（2027-01-02 決定）。** TestFlight 版で ZR との接続を確かめるまでは未署名 IPA の生成を残し、確認後に廃止する。ビルドには Xcode 27.2・iOS 27.2 SDK を使う。対応 OS は iOS 17 以降のまま。
+**実機への配布は TestFlight に一本化する（2027-01-02 決定）。** 同日、0.4.6 (3.1) を送信して iPhone に入れ、ZR に接続できることを利用者が確認した。未署名 IPA の生成は廃止した。ビルドには Xcode 27.2・iOS 27.2 SDK を使う。対応 OS は iOS 17 以降のまま。
 
 ## 最初に一度だけ行うこと
 
 1. Apple Developer で、下の表の App ID を登録する。
 2. 既存の配布用証明書を選び、この App ID の App Store Connect 用プロファイルを作る。`~/apple-signing/profiles/NikoSync_App_Store.mobileprovision` に置く。
-3. App Store Connect に NikoSync のアプリを登録する。
+3. App Store Connect に NikoSync のアプリを登録する。App ID の登録だけでは足りず、アプリがないと送信が検証コードなしで失敗する。
 4. 後述の Secrets を登録する。値をリポジトリ、ログ、チャットに書かない。
 
 | 項目 | 登録する内容 |
@@ -50,7 +50,7 @@ cat ~/apple-signing/AuthKey_*.p8 | gh secret set ASC_KEY_P8
 4. App Store Connect で処理が終わるのを待ち、「内部テスト」のグループに自分とビルドを加える。
 5. iPhone の TestFlight アプリから入れる。ZR の Wi-Fi に参加すると通信できなくなることがあるため、インストールは参加前に済ませる。
 
-ビルド番号は実行番号と試行回数（`3.1` など）。未署名 IPA の番号（`19` など）とは別の系列になる。ビルドを使えるのは[90日間](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)。
+ビルド番号は TestFlight ワークフローの実行番号で、整数にする（`4` など）。最初に送信した `3.1` だけは旧形式。再実行（Re-run）しても番号は変わらず、同じ番号は二度送信できない。送信後に別のビルドを送るときは、**Run workflow** から新しく実行する。廃止した未署名 IPA の番号（`19` など）とは別の系列。ビルドを使えるのは[90日間](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)。
 
 ## 申告の根拠
 
@@ -59,5 +59,5 @@ cat ~/apple-signing/AuthKey_*.p8 | gh secret set ASC_KEY_P8
 
 ## 旧版からの切り替え
 
-- 署名元が変わるため、未署名 IPA から入れた版への上書きやデータの引き継ぎは期待しない。必要な操作記録は先に共有で書き出す。ZR の登録もやり直す前提とする。
+- 署名元が変わるため、未署名 IPA から入れた版への上書きやデータの引き継ぎは期待しない。必要な操作記録を共有で書き出してから、旧版を削除する。ZR の登録もやり直す前提とする。
 - 配布用証明書と既存のプロファイルの期限は2028-01-01。更新したら Secrets も登録し直す。

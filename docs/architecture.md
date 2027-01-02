@@ -7,7 +7,7 @@ M0-2 では [NikoSyncApp](../NikoSync/NikoSyncApp.swift) の起動画面を [Wi-
 ## 環境と依存境界
 
 - 初期対応はiPhone、iOS 17以上を暫定下限とする。iPadの横長画面、縦横回転、Dynamic Type、VoiceOver、日英ローカライズに初期から備える。依存のSwift tools 6.0に対応するXcodeを選び、実際のXcode、Swift、SDK、OSの版を記録する。
-- Windows 11・WSL2 Ubuntu で開発する。GitHub Actions の macOS ランナー（GitHub 提供）で Simulator 試験と実機向けビルドを行い、未署名 IPA を成果物にする。手元の Mac は使わない。CI での IPA 生成、Windows での署名・導入、iPhone での起動を別々に確認する。[実機への導入方針と検証版の提案](development.md)を参照。
+- Windows 11・WSL2 Ubuntu で開発する。GitHub Actions の macOS ランナー（GitHub 提供）で Simulator 試験と、実機向けのビルド・署名・TestFlight への送信を行う。手元の Mac は使わない。CI での試験、署名と送信、iPhone での起動を別々に確認する。[配布手順](release.md)と[検証版の提案](development.md)を参照。
 - 制御はSwift Concurrency、表示はSwiftUI。必要な箇所だけUIKit、ImageIO、Core Image、Metal、Vision、Core ML、PhotoKitを使う。履歴・転送台帳は永続化し、SwiftDataまたはSQLite等を既存構成・障害復旧試験で選ぶ。大容量画像はファイルとして管理する。
 
 | 項目 | 基準 |

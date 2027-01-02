@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run resolve, package and test from the project root, in that order.
+# Run resolve and then test from the project root.
 set -euo pipefail
 out="$PWD/build"
 project=NikoSync.xcodeproj
@@ -24,27 +24,6 @@ case "${1:-}" in
       cmp "$checkout/$file" "NikoSync/ThirdPartyNotices/OpenCine/$file"
     done
     ;;
-  package)
-    xcodebuild "${common[@]}" -disableAutomaticPackageResolution -configuration Release \
-      -destination 'generic/platform=iOS' -quiet CODE_SIGNING_ALLOWED=NO \
-      CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
-    app="$out/DerivedData/Build/Products/Release-iphoneos/NikoSync.app"
-    if codesign -d "$app" 2>/dev/null; then
-      echo 'Unexpected signature on device build' >&2
-      exit 1
-    fi
-    xcrun vtool -show-build "$app/NikoSync"
-    otool -L "$app/NikoSync"
-    stage=$(mktemp -d)
-    trap 'rm -rf "$stage"' EXIT
-    mkdir "$stage/Payload"
-    ditto --norsrc "$app" "$stage/Payload/NikoSync.app"
-    (cd "$stage" && zip -qry NikoSync-unsigned.ipa Payload)
-    ipa="$out/NikoSync-unsigned.ipa"
-    mv "$stage/NikoSync-unsigned.ipa" "$ipa"
-    python3 scripts/verify_ipa.py "$ipa"
-    shasum -a 256 "$ipa"
-    ;;
   test)
     device=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
@@ -61,7 +40,7 @@ sys.exit("No available iPhone 17 Simulator")
       test
     ;;
   *)
-    echo "Usage: bash scripts/ios.sh {resolve|package|test}" >&2
+    echo "Usage: bash scripts/ios.sh {resolve|test}" >&2
     exit 2
     ;;
 esac

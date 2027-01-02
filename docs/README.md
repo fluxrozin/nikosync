@@ -27,7 +27,7 @@ M0-2 のビルド5で自動検出と新規登録直後の自動復帰を確認�
 3. 指定した保存対象を漏らさず、撮影後の写真を速く表示する。
 4. 解析や装飾は撮影と保存に影響しない範囲で加える。
 
-**GitHub Actions の macOS ランナー（GitHub 提供）で実機向けの未署名 IPA を生成する。** 当面は有料の Apple Developer Program と TestFlight を使わない。手元の Mac は不要とし、Windows で導入時に署名して iPhone と ZR で実機確認する。[実機への導入方針と検証版の提案](development.md)を参照。
+**GitHub Actions の macOS ランナー（GitHub 提供）でビルドと署名を行い、TestFlight で実機に配布する。** 手元の Mac は使わない。iPhone と ZR で実機確認する。[配布手順](release.md)と[検証版の提案](development.md)を参照。
 
 **初期方針**は静止画・ポートレート、iPhone、Swift・SwiftUI、固定版 OpenCineNikon、Wi-Fi 先行と USB-C 並行検証。アプリ内保存、オフライン利用、端末内解析を基本とする。
 

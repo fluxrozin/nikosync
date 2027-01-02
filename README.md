@@ -14,8 +14,10 @@ NikoSync（ニコシンク）は、Nikon ZR と iPhone を直接つなぐ撮影�
 
 ## 検証版を試す
 
-1. GitHub にログインして [iOS · Unsigned IPA](https://github.com/fluxrozin/nikosync/actions/workflows/ios.yml) の成功した実行を開き、Artifacts から `NikoSync-unsigned.ipa` を取得します。保持期間は14日です。
-2. 未署名 IPA はそのままでは通常の iPhone で起動できません。[Windows からの署名・導入方針](docs/development.md)を参照してください。上書き更新時のデータ保持は未検証です。
+検証版は TestFlight の内部テストで開発者だけに配布しています。一般向けの配布はまだありません。
+
+1. iPhone の TestFlight アプリから NikoSync をインストールします。インターネット接続が必要なので、カメラの Wi-Fi に参加する前に済ませてください。
+2. 起動し、「オフライン診断とビルド情報」で版とビルド番号を確認します。
 3. ZR の［PCと接続］でカメラコントロールを選び、iPhone の設定からカメラの Wi-Fi に参加します。他の制御アプリとの接続は先に終了してください。
 4. 初回は ZR が Wireless Transmitter Utility の起動を案内した画面で、承認済みなら ZR の保存済み接続設定で、NikoSync の「カメラ AP」→「自動検出して接続」を押します。ローカルネットワークを許可してください。候補が1件ならそのまま接続に進みます。
 5. 初回は番号の一致を確認して承認し、ZR のペアリング完了を中央ボタンで確定します。Wi-Fi が再開したらアプリが接続を試みます。iPhone が自動で戻らない場合は「設定」で再参加してください。「接続済み」と機種情報が出れば接続完了です。[実機試験手順](docs/m0/wifi.md)に復帰方法と記録の取り方をまとめています。
@@ -23,7 +25,7 @@ NikoSync（ニコシンク）は、Nikon ZR と iPhone を直接つなぐ撮影�
 
 カメラがない場合は「オフライン診断とビルド情報」から、仮想ファイルの分割計算とライセンスを確認できます。
 
-書き込み権限があれば同じワークフローの **Run workflow** から再ビルドできます。[ビルドとテストの詳細](docs/development.md)も参照してください。
+新しいビルドの送り方は[TestFlight での配布](docs/release.md)、自動試験は[ビルドとテスト](docs/development.md)にまとめています。
 
 ## 目指す撮影体験
 
@@ -51,7 +53,7 @@ NikoSync（ニコシンク）は、Nikon ZR と iPhone を直接つなぐ撮影�
 
 ## 開発方針
 
-Swift と SwiftUI を使い、iOS 17 以降の iPhone 向けに開発しています。通信ライブラリは固定版の `OpenCineNikon` です。Windows・WSL2 で開発し、GitHub Actions の macOS ランナーで未署名 IPA を生成します。
+Swift と SwiftUI を使い、iOS 17 以降の iPhone 向けに開発しています。通信ライブラリは固定版の `OpenCineNikon` です。Windows・WSL2 で開発し、GitHub Actions の macOS ランナーでテストと署名を行い、TestFlight で実機に配布します。
 
 - [製品要件](docs/requirements.md) · 撮影モード、画面、ポートレート支援
 - [設計方針](docs/architecture.md) · 依存関係、カメラ制御、接続と復帰
