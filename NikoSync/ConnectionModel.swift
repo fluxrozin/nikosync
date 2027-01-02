@@ -451,9 +451,25 @@ final class ConnectionModel: ObservableObject {
         defaults.set(try? JSONEncoder().encode(attempts), forKey: "wifiAttempts")
     }
 
+    // Keep the row of a live connection. Its loss and counts are added at the end.
     func clearAttempts() {
-        attempts = []
-        defaults.removeObject(forKey: "wifiAttempts")
+        attempts = preview.attached ? Array(attempts.prefix(1)) : []
+        if attempts.isEmpty { defaults.removeObject(forKey: "wifiAttempts") }
+        else { defaults.set(try? JSONEncoder().encode(attempts), forKey: "wifiAttempts") }
+    }
+
+    var reports: [(kind: ReportFile.Kind, contents: String)] {
+        [(.wifi, report), (.controls, preview.controls.report),
+         (.liveView, preview.report), (.review, preview.review.report)]
+    }
+
+    /// Test records only. The registration and settings stay.
+    func clearReports() {
+        guard !preview.active, !preview.controls.working else { return }
+        preview.clearHistory()
+        preview.controls.clear()
+        preview.review.clearHistory()
+        clearAttempts()
     }
 
     var report: String {

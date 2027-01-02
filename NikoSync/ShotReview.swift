@@ -5,6 +5,11 @@ import OpenCineNikon
 import SwiftUI
 import UIKit
 
+/// How much is read after each shot. Lower levels isolate side effects on the body.
+enum ReviewLevel: String, Codable, CaseIterable {
+    case off, thumbnail, sharp
+}
+
 /// One displayed cut. No filename, handle or image is ever stored or exported.
 struct ReviewRecord: Codable {
     enum Outcome: String, Codable {
@@ -33,6 +38,9 @@ struct ReviewRecord: Codable {
     var imagePortrait: Bool?
     var interruptions = 0
     var outcome = Outcome.loading
+    var level: ReviewLevel?
+    var partBytes: Int?
+    var pollMS: Int?
 }
 
 struct ReviewPhoto {
@@ -97,6 +105,21 @@ final class ShotReview: ObservableObject {
     @Published private(set) var current: ReviewRecord?
     @Published private(set) var history: [ReviewRecord]
 
+    @Published var level: ReviewLevel {
+        didSet {
+            defaults.set(level.rawValue, forKey: "reviewLevel")
+            if level == .off {
+                pending.removeAll()
+                finish(.interrupted)
+            }
+        }
+    }
+    @Published var smallReads: Bool {
+        didSet { defaults.set(smallReads, forKey: "reviewSmallReads") }
+    }
+    /// Set by LivePreview, recorded with each cut.
+    var pollMS = 0
+
     private let defaults: UserDefaults
     private var session: NativeCameraSession?
     private var transport: IdentifiedTransport?
@@ -110,6 +133,8 @@ final class ShotReview: ObservableObject {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        level = ReviewLevel(rawValue: defaults.string(forKey: "reviewLevel") ?? "") ?? .sharp
+        smallReads = defaults.bool(forKey: "reviewSmallReads")
         history = defaults.data(forKey: "reviewHistory").flatMap {
             try? JSONDecoder().decode([ReviewRecord].self, from: $0)
         } ?? []
@@ -142,20 +167,22 @@ final class ShotReview: ObservableObject {
     }
 
     func note(_ handle: UInt32, at ms: Int, announced: Bool) {
-        guard session != nil, seen.insert(handle).inserted else { return }
+        guard session != nil, seen.insert(handle).inserted, level != .off else { return }
         pending.append(Notice(handle: handle, ms: ms, announced: announced))
         notices += 1
         pump()
     }
 
+    private var mayRead: Bool { allowed() && level != .off }
+
     /// Resume after LV, a control or a file that was not readable yet.
     func pump() {
-        guard task == nil, allowed(), !pending.isEmpty || shot?.done == false else { return }
+        guard task == nil, mayRead, !pending.isEmpty || shot?.done == false else { return }
         task = Task {
             defer { task = nil }
-            while !Task.isCancelled, allowed() {
+            while !Task.isCancelled, mayRead {
                 if !pending.isEmpty, await choose() { continue }
-                guard shot?.done == false, !Task.isCancelled, allowed() else { return }
+                guard shot?.done == false, !Task.isCancelled, mayRead else { return }
                 await load()
             }
         }
@@ -173,7 +200,7 @@ final class ShotReview: ObservableObject {
         var waiting = Set<UInt32>()
         // Events arrive in capture order. Stop once an older cut is reached.
         for notice in batch.reversed() {
-            guard !Task.isCancelled, allowed() else { return false }
+            guard !Task.isCancelled, mayRead else { return false }
             guard let info = try? await session.getObjectInfo(handle: notice.handle) else {
                 if clock - notice.ms < NikonStillReviewPolicy.objectWindowMilliseconds {
                     waiting.insert(notice.handle)
@@ -208,7 +235,9 @@ final class ShotReview: ObservableObject {
         shot = Shot(choice: choice, info: info, stem: stem, record: ReviewRecord(
             sessionID: transport.sessionID, route: route,
             source: choice.kind == .raw ? .rawPreview : .display, announced: notice.announced,
-            detectedMS: notice.ms, selectedMS: clock - notice.ms, fileBytes: Int(info.compressedSize)))
+            detectedMS: notice.ms, selectedMS: clock - notice.ms, fileBytes: Int(info.compressedSize),
+            level: level, partBytes: smallReads ? 262_144 : Int(NikonStillReviewPolicy.fullImageChunkLength),
+            pollMS: pollMS))
         current = shot?.record
         return true
     }
@@ -237,6 +266,10 @@ final class ShotReview: ObservableObject {
             current = shot?.record
             return
         }
+        guard level == .sharp else {
+            finish(active.record.thumbnailMS == nil ? .failed : .thumbnailOnly)
+            return
+        }
 
         // A new file, LV or a control stops the read at a chunk boundary. Do not
         // cancel the task for that: cancellation may break a PTP transaction.
@@ -246,14 +279,21 @@ final class ShotReview: ObservableObject {
         let data = await NikonStillReviewImageReader.read(
             kind: active.choice.kind, objectSize: active.info.compressedSize
         ) { offset, length in
-            guard self.allowed(), self.notices == generation else {
-                paused = true
-                throw Paused()
+            var result = Data()
+            while result.count < Int(length) {
+                guard self.mayRead, self.level == .sharp, self.notices == generation else {
+                    paused = true
+                    throw Paused()
+                }
+                let rest = length - UInt32(result.count)
+                let part = try await session.getPartialObject(
+                    handle: active.choice.handle, offset: offset + UInt32(result.count),
+                    length: self.smallReads ? min(rest, 262_144) : rest)
+                if part.isEmpty { break }
+                self.shot?.record.readBytes += part.count
+                result.append(part.prefix(Int(rest)))
             }
-            let part = try await session.getPartialObject(
-                handle: active.choice.handle, offset: offset, length: length)
-            self.shot?.record.readBytes += part.count
-            return part
+            return result
         }
         if paused || Task.isCancelled {
             shot?.record.interruptions += 1
@@ -346,6 +386,28 @@ struct ShotReviewView: View {
             if let record = review.current {
                 Text(record.title).bold()
                 Text(record.detail).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }.font(.footnote)
+    }
+}
+
+/// Temporary switches to find which read makes ZR drop its focus and shutter sounds.
+struct SoundTestSettings: View {
+    @ObservedObject var preview: LivePreview
+    @ObservedObject var review: ShotReview
+
+    var body: some View {
+        DisclosureGroup("電子音の切り分け") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("撮影後の読取")
+                Picker("撮影後の読取", selection: $review.level) {
+                    Text("なし").tag(ReviewLevel.off)
+                    Text("サムネイル").tag(ReviewLevel.thumbnail)
+                    Text("鮮明まで").tag(ReviewLevel.sharp)
+                }.pickerStyle(.segmented)
+                Toggle("通知を短い間隔で確認（400 ms）", isOn: $preview.fastPoll)
+                Toggle("写真を小さく分けて読む（256 KiB）", isOn: $review.smallReads)
+                Text("次の撮影から反映します。オフでは750 ms、約1 MB です。").foregroundStyle(.secondary)
             }
         }.font(.footnote)
     }

@@ -117,6 +117,14 @@ final class LivePreview: ObservableObject {
     @Published var compression: LiveViewQualityBias {
         didSet { defaults.set(compression.rawValue, forKey: "previewCompression") }
     }
+    /// 400 ms was the 0.6.0 interval. ZR dropped some sounds in that build.
+    @Published var fastPoll: Bool {
+        didSet {
+            defaults.set(fastPoll, forKey: "fastEventPoll")
+            review.pollMS = idleInterval
+        }
+    }
+    private var idleInterval: Int { fastPoll ? 400 : 750 }
     private(set) var picture: PreviewPicture?
     private var lastJPEG: Data?
     var redraw: (() -> Void)?
@@ -154,6 +162,7 @@ final class LivePreview: ObservableObject {
         controls = CameraControls(defaults: defaults)
         review = ShotReview(defaults: defaults)
         self.defaults = defaults
+        fastPoll = defaults.bool(forKey: "fastEventPoll")
         size = LiveViewStreamPreset(rawValue: defaults.string(forKey: "previewSize") ?? "") ?? .balanced
         compression = LiveViewQualityBias(rawValue: defaults.string(forKey: "previewCompression") ?? "") ?? .balanced
         history = defaults.data(forKey: "previewHistory").flatMap {
@@ -174,10 +183,12 @@ final class LivePreview: ObservableObject {
         cards = CardAudit()
         nextScan = .now
         wantedScan = nil
+        review.pollMS = idleInterval
         review.attach(session, transport, route) { [weak self] in self?.linkIsFree == true }
         idlePolling = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                let pause = self?.idleInterval ?? 750
+                do { try await Task.sleep(for: .milliseconds(pause)) } catch { return }
                 if self?.active == false {
                     self?.pollIfDue()
                     self?.scanIfDue()

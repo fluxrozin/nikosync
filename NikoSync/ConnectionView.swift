@@ -27,6 +27,7 @@ struct ConnectionView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     ShotReviewView(review: model.preview.review)
+                    SoundTestSettings(preview: model.preview, review: model.preview.review)
                     CaptureSignalView(preview: model.preview)
                     details(info)
                     Button("切断", role: .destructive) { model.disconnect() }
@@ -53,6 +54,7 @@ struct ConnectionView: View {
                 }
                 NavigationLink("オフライン診断とビルド情報") { DiagnosticsView() }
             }
+            AllReports(model: model, preview: model.preview, controls: model.preview.controls)
         }
         .navigationTitle("NikoSync")
         .fullScreenCover(isPresented: $showPreview) { PreviewView(preview: model.preview) }
@@ -258,6 +260,27 @@ struct ConnectionView: View {
             LabeledContent(String(format: "カード %08X", card.id), value: "空き \(space)\(frames)")
         }
         Text("接続時の値です。").font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
+private struct AllReports: View {
+    @ObservedObject var model: ConnectionModel
+    @ObservedObject var preview: LivePreview
+    @ObservedObject var controls: CameraControls
+    @State private var confirm = false
+
+    var body: some View {
+        Section("試験記録") {
+            ReportShareButton(all: { model.reports })
+            Button("すべての試験記録を削除…", role: .destructive) { confirm = true }
+                .disabled(preview.active || controls.working)
+                .confirmationDialog("4種類の試験記録をすべて削除しますか？",
+                                    isPresented: $confirm, titleVisibility: .visible) {
+                    Button("すべて削除", role: .destructive) { model.clearReports() }
+                } message: {
+                    Text("操作、写真表示、ライブビュー、接続の記録を削除します。元に戻せません。ZR の登録と設定、接続中の接続記録は残ります。")
+                }
+        }
     }
 }
 

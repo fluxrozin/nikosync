@@ -974,6 +974,75 @@ final class ConnectionTests: XCTestCase {
         try await waitFor(model) { model.phase == .idle }
     }
 
+    func testReviewLevelsLimitWhatIsReadAfterAShot() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview, review = preview.review
+        XCTAssertFalse(preview.fastPoll)
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        let photo = jpeg(2400, 1600), thumb = jpeg(160, 120)
+        review.level = .off
+        await script.store(17, "A_0002.JPG", image: photo, thumb: thumb)
+        preview.receive(added(17), pushed: false)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(review.current)
+        var operations = await script.operations
+        XCTAssertFalse(operations.contains(.getThumb))
+        XCTAssertEqual(preview.signals.additions, 1)
+        // Turning it on does not bring back a shot taken while it was off.
+        review.level = .thumbnail
+        review.pump()
+        XCTAssertNil(review.current)
+        await script.store(18, "A_0003.JPG", image: photo, thumb: thumb)
+        preview.receive(added(18), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .thumbnailOnly }
+        XCTAssertEqual(review.current?.readBytes, 0)
+        XCTAssertEqual(review.current?.level, .thumbnail)
+        review.level = .sharp
+        review.smallReads = true
+        await script.store(19, "A_0004.JPG", image: photo, thumb: thumb)
+        preview.receive(added(19), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .sharp }
+        XCTAssertEqual(review.current?.readBytes, photo.count)
+        XCTAssertEqual(review.current?.partBytes, 262_144)
+        XCTAssertEqual(review.current?.pollMS, 750)
+        operations = await script.operations
+        XCTAssertFalse(operations.contains(.setDevicePropValue))
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+    }
+
+    func testClearingAllReportsKeepsRegistrationAndLiveConnection() async throws {
+        let (script, model) = try await previewFixture(events: true)
+        let preview = model.preview, review = preview.review
+        try await waitFor(model) { preview.cards.scans == 1 && !preview.scanning }
+        await script.store(17, "A_0002.JPG", image: jpeg(2400, 1600), thumb: jpeg(160, 120))
+        preview.receive(added(17), pushed: false)
+        try await waitFor(model) { review.current?.outcome == .sharp }
+        preview.controls.mark(.half)
+        preview.start()
+        try await waitFor(model) { preview.picture != nil }
+        model.clearReports()
+        XCTAssertFalse(review.history.isEmpty)
+        preview.stop()
+        try await waitFor(model) { !preview.active }
+        XCTAssertTrue(model.reports.allSatisfy { !$0.contents.isEmpty })
+        XCTAssertGreaterThan(model.attempts.count, 1)
+        let live = model.attempts.first?.id
+        model.clearReports()
+        XCTAssertTrue(review.history.isEmpty)
+        XCTAssertTrue(preview.history.isEmpty)
+        XCTAssertTrue(preview.controls.history.isEmpty)
+        XCTAssertEqual(model.attempts.map(\.id), [try XCTUnwrap(live)])
+        XCTAssertEqual(model.profile?.verified, true)
+        XCTAssertTrue(preview.attached)
+        model.disconnect()
+        try await waitFor(model) { model.phase == .idle }
+        XCTAssertNotNil(model.attempts.first?.endMS)
+        model.clearReports()
+        XCTAssertTrue(model.reports.allSatisfy { $0.contents.isEmpty })
+        XCTAssertNotNil(model.profile)
+    }
+
     func testReviewDecoderAppliesOrientationAndLimitsMemory() async throws {
         let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg(2400, 1600) as CFData, nil))
         let output = NSMutableData()

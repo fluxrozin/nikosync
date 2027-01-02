@@ -34,6 +34,24 @@ final class ReportFileTests: XCTestCase {
         XCTAssertEqual(live.url.lastPathComponent, "NikoSync-LiveView-b8-19700101-090000.jsonl")
     }
 
+    func testArchiveHoldsEveryNonEmptyReportAndCleansUp() throws {
+        let instant = Date(timeIntervalSince1970: 0)
+        let japan = try XCTUnwrap(TimeZone(secondsFromGMT: 9 * 3600))
+        let archive = try ReportFile(all: [(.wifi, "{\"a\":1}"), (.controls, ""), (.review, "{}")],
+                                     build: "7", now: instant, timeZone: japan)
+        XCTAssertEqual(archive.url.lastPathComponent, "NikoSync-Logs-b7-19700101-090000.zip")
+        let data = try Data(contentsOf: archive.url)
+        XCTAssertEqual(Array(data.prefix(4)), [0x50, 0x4B, 3, 4])
+        XCTAssertNotNil(data.range(of: Data("NikoSync-WiFi-b7-19700101-090000.jsonl".utf8)))
+        XCTAssertNotNil(data.range(of: Data("NikoSync-Review-b7-19700101-090000.jsonl".utf8)))
+        XCTAssertNil(data.range(of: Data("NikoSync-Controls".utf8)))
+        let parent = archive.url.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path).count, 1)
+        archive.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parent.path))
+        XCTAssertThrowsError(try ReportFile(all: [(.wifi, "")]))
+    }
+
     func testSimultaneousExportsKeepExactUTF8AndCleanUpIndependently() throws {
         let text = "{\"route\":\"カメラ AP\"}\n{\"result\":\"stopped\"}"
         let now = Date(timeIntervalSince1970: 100)

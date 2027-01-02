@@ -51,6 +51,7 @@
 | [M02-AP-08](results.md) | ZR・FW 不明／iPhone・OS 不明／0.4.5 (18) | Wi-Fi AP・復帰 | PARTIAL | 対象外 | 未判定 | 対象外 | 不明 | NOT_RUN | 手動再接続2/4。ZR の接続設定を作り直した後は探索と接続で321 ms |
 | [M04-AP-13](results.md) | ZR・FW 不明／iPhone・OS 不明／0.4.5 (18) | Wi-Fi AP・Remote・静止画 LV | PARTIAL | PARTIAL | 未判定 | PARTIAL | 不明 | NOT_RUN | 全画面・再タップ成功。51件で駆動受理。横向きの中心ずれは平均10.3 pt。LV 3回中2回で通信断 |
 | [M05-AP-02](results.md) | ZR・FW 不明／iPhone・OS 不明／0.5.0 (5) | Wi-Fi AP・Tether・LV オフ、Remote・静止画 LV | 接続済み | PARTIAL | 未判定 | PASS（単写） | 不明 | NOT_RUN | RAW＋JPEG の新規42ファイルすべてに通知。照合は最大174 ms。空の保存先の応答により全12回が不完全 |
+| [M06-AP-01](results.md) | ZR・FW 不明／iPhone・OS 不明／0.6.0 (6) | Wi-Fi AP・Tether・LV オフ | 接続済み | 対象外 | PARTIAL | 対象外 | JPEG 3024×2016 と RAW。スロットは不明 | PARTIAL（表示のみ） | 16カットを鮮明表示。検出から JPEG は中央値874 ms、RAW 内の JPEG は573 ms と610 ms。操作の遅れなし。合焦音とシャッター音が鳴らないことがある |
 
 - **接続と復帰**は検出、承認、能力取得、再接続を区別する。USB は列挙、制御モード切替、抜き差し後の復帰も記録する。
 - **操作**は半押し・AF、物理シャッター、ダイヤル、背面表示、再生、メニュー、アプリレリーズ、タッチ AF、設定読戻し、録画を個別に記録する。

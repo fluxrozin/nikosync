@@ -351,6 +351,7 @@ struct PreviewView: View {
                     }
                     Text(modeHint).font(.callout)
                     ShotReviewView(review: preview.review)
+                    SoundTestSettings(preview: preview, review: preview.review)
                     CaptureSignalView(preview: preview)
                 } else {
                     Text("未接続の基準試験").font(.headline)
